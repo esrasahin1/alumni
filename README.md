@@ -1247,3 +1247,186 @@ All commands below are defined in [`backend/package.json`](backend/package.json)
   npm run test:phase3:unit      # User directory, job posting ownership/validation, announcement RBAC, and MVC CSRF unit tests
   ```
 
+---
+
+## 🏗️ Current System Architecture
+
+### 1. Architecture Overview
+
+The **Alumni Tracking System** is a monolithic **Node.js (v20+) / Express.js (v4.19)** web application backed by **MySQL 8.0** (`mysql2/promise`) and containerized with **Docker Compose** (`db` and `backend` services).
+
+From a single Express application (`backend/src/app.js`), it serves two channels:
+* **Server-Side Rendered (SSR) Web MVC pages** rendered via native JavaScript template literals in `backend/src/views/` (no external template engine).
+* **JSON REST API endpoints** under `/api/*`, documented interactively via OpenAPI 3.0 / Swagger UI at `/api/swagger`.
+
+As the system evolved beyond the initial four-domain CRUD structure, it now covers **Users**, **Announcements**, **Job Postings**, **Applications**, **Authentication & MySQL Sessions**, **Personal Profile**, and **Single-Admin Panel** workflows while maintaining strict separation of concerns across dedicated directories in `backend/src/`.
+
+---
+
+### 2. Layers (MVC Architecture)
+
+Requests flow through clearly separated layers inside `backend/src/`:
+
+```text
+HTTP Request
+  │
+  ▼
+Entry Point & Global Pipeline (app.js, config/session.js, middlewares/)
+  │  Logger -> CORS -> Body Parsers -> MySQL Session -> attachCurrentUser
+  ▼
+Routes Layer (routes/)
+  │  URL & HTTP verb matching + route-level auth / role / CSRF guards
+  ▼
+Controllers Layer (controllers/ + controller helpers)
+  │  Input validation, ownership/RBAC checks, orchestration
+  ▼
+Models & Database Layer (models/, config/db.js, database/, utils/passwordUtils.js)
+  │  Parameterized MySQL 8.0 queries via mysql2/promise connection pool
+  ▼
+Presentation / Response Layer
+  ├── Web MVC: views/ (XSS-escaped HTML template literals)
+  └── REST API: JSON payloads with standard HTTP status codes
+  │
+  ▼
+Terminal Guardians (middlewares/notFoundMiddleware.js -> errorHandlerMiddleware.js)
+```
+
+---
+
+### 3. Routes Layer (`backend/src/routes/`)
+
+Route modules map HTTP methods and URL patterns to controller handlers and attach route-level security middleware (`requireAuth`, `requireAdmin`, and CSRF guards) without embedding business logic:
+
+* **Authentication & Personal Profile:**
+  * [`authRoutes.js`](backend/src/routes/authRoutes.js) (mounted at `/`): `GET/POST /register`, `GET/POST /login`, `POST /logout`.
+  * [`profileRoutes.js`](backend/src/routes/profileRoutes.js) (mounted at `/profile`): Protected by `requireAuth` and `profileCsrfProtection` (`GET /`, `POST /`).
+* **Web MVC Resource Routes:**
+  * [`alumniRoutes.js`](backend/src/routes/alumniRoutes.js) (mounted at `/alumni`): Base alumni status endpoint.
+  * [`userRoutes.js`](backend/src/routes/userRoutes.js) (mounted at `/users`): Protected by `requireAuth` and MVC CSRF guards; includes nested `GET /:id/jobs`.
+  * [`announcementRoutes.js`](backend/src/routes/announcementRoutes.js) (mounted at `/announcements`): Public `GET`, Admin + CSRF protected mutations.
+  * [`jobPostingRoutes.js`](backend/src/routes/jobPostingRoutes.js) (mounted at `/job-postings`): Public `GET`, authenticated + CSRF protected mutations.
+  * [`applicationRoutes.js`](backend/src/routes/applicationRoutes.js) (mounted at `/applications`, `{ mergeParams: true }`): Preserves public guest `POST`, protects review/management routes with `requireAuth` and `applicationCsrfProtection`.
+* **REST API Resource Routes:**
+  * [`apiUserRoutes.js`](backend/src/routes/apiUserRoutes.js) (mounted at `/api/users`): Protected by `requireAuth`; includes nested `GET/POST /:id/jobs`.
+  * [`apiAnnouncementRoutes.js`](backend/src/routes/apiAnnouncementRoutes.js) (mounted at `/api/announcements`): Public `GET`, Admin-only mutations.
+  * [`apiJobPostingRoutes.js`](backend/src/routes/apiJobPostingRoutes.js) (mounted at `/api/job-postings`): Public `GET`, `requireAuth` mutations.
+  * [`apiApplicationRoutes.js`](backend/src/routes/apiApplicationRoutes.js) (mounted at `/api/applications`, `{ mergeParams: true }`): Public guest `POST`, `requireAuth` review/management.
+* **Admin Panel & Admin API Routes:**
+  * [`adminRoutes.js`](backend/src/routes/adminRoutes.js) (mounted at `/admin`): Protected by `requireAuth`, `requireAdmin`, and `adminCsrfProtection` for dashboard and CRUD management of users, announcements, job postings, and applications.
+  * [`apiAdminRoutes.js`](backend/src/routes/apiAdminRoutes.js) (mounted at `/api/admin`): Protected by `requireAuth` and `requireAdmin` for `/summary` and full JSON CRUD across all four resources.
+* **Direct & Nested Routes in `app.js`:**
+  * Portal pages (`GET /`, `GET /about`), authenticated applicant workspace (`GET /my-applications`), nested job application routes (`/job-postings/:jobPostingId/applications` and `/api/job-postings/:jobPostingId/applications`), health endpoints (`/health`, `/api/health`, `/ok`), Swagger UI (`/api/swagger`, `/api/swagger/doc.json`), and legacy course demo routes (`/hello`, `/hello/esra`, `/sum/:number1/:number2`).
+
+---
+
+### 4. Controllers Layer (`backend/src/controllers/`)
+
+Controllers validate inputs, enforce role and resource-ownership rules, coordinate asynchronous model calls, and select the appropriate HTML view or JSON response:
+
+* **Authentication, Profile & Core Web/API Controllers:**
+  * [`authController.js`](backend/src/controllers/authController.js): Handles registration (`student`/`alumni`), `scrypt` password verification on login, session regeneration, and logout.
+  * [`profileController.js`](backend/src/controllers/profileController.js): Scopes profile viewing and whitelisted field updates (`name`, `department`, `graduation_year`) strictly to `req.user.id`.
+  * [`alumniController.js`](backend/src/controllers/alumniController.js): Serves the `/alumni` status response.
+  * [`userController.js`](backend/src/controllers/userController.js) & [`apiUserController.js`](backend/src/controllers/apiUserController.js): Manage user directory, self/admin updates, and nested user job postings.
+  * [`announcementController.js`](backend/src/controllers/announcementController.js) & [`apiAnnouncementController.js`](backend/src/controllers/apiAnnouncementController.js): Manage announcement listing, detail views, and admin-only mutations.
+  * [`jobPostingController.js`](backend/src/controllers/jobPostingController.js) & [`apiJobPostingController.js`](backend/src/controllers/apiJobPostingController.js): Manage job posting CRUD and owner/admin authorization.
+  * [`applicationController.js`](backend/src/controllers/applicationController.js) & [`apiApplicationController.js`](backend/src/controllers/apiApplicationController.js): Manage global, nested, and personal (`/my-applications`) application flows, guest submissions, and status updates.
+  * [`adminController.js`](backend/src/controllers/adminController.js) & [`apiAdminController.js`](backend/src/controllers/apiAdminController.js): Power the `/admin` SSR panel and `/api/admin` REST endpoints with single-admin and relational integrity guards.
+* **Shared Controller Helpers:**
+  * [`accessHelpers.js`](backend/src/controllers/accessHelpers.js): Positive integer ID parsing, `isAdminUser`/`isSelfUser` checks, public vs. self/admin user projections, and HTML/JSON error helpers.
+  * [`adminHelpers.js`](backend/src/controllers/adminHelpers.js): Validation and formatting helpers shared across admin operations.
+  * [`applicationHelpers.js`](backend/src/controllers/applicationHelpers.js): Application access context resolution, self-application prevention, URL/field validation, and whitelisted payload builders.
+  * [`jobPostingHelpers.js`](backend/src/controllers/jobPostingHelpers.js): Centralized Task 2 job posting payload validation (`title` max 120 chars, required `company`, optional `city`/`location` and `description`).
+
+---
+
+### 5. Models / Database Layer (`backend/src/models/`, `backend/src/database/`)
+
+* **Data Models (`backend/src/models/`):**
+  All persistence is handled via parameterized `mysql2/promise` queries through the shared pool exported by `backend/src/config/db.js`:
+  * [`userModel.js`](backend/src/models/userModel.js): CRUD, registration/session queries, safe projections (excluding `password_hash` outside login verification), and transactional single-admin/delete guards.
+  * [`announcementModel.js`](backend/src/models/announcementModel.js): CRUD operations on the `announcements` table.
+  * [`jobPostingModel.js`](backend/src/models/jobPostingModel.js): CRUD and user-scoped queries (`getJobPostingsByUserId`) on `job_postings` with `city`/`location` normalization.
+  * [`applicationModel.js`](backend/src/models/applicationModel.js): CRUD and job/user-scoped queries on `applications` with snake_case and camelCase formatting.
+* **Security Utility (`backend/src/utils/`):**
+  * [`passwordUtils.js`](backend/src/utils/passwordUtils.js): Node.js `crypto.scrypt` password hashing with per-password random salts and `crypto.timingSafeEqual` verification.
+* **Database Lifecycle (`backend/src/database/`):**
+  * **Migrations (`migrations/`):** Nine paired `.js`/`.sql` migrations (`001`–`009`) managing `users`, `announcements`, `job_postings`, `applications`, `job_postings.user_id` FK, Task 2 constraints, auth/profile columns, the `sessions` table, and `users.auth_role` with `single_admin_guard`.
+  * **Runners & Tooling:** [`migrate.js`](backend/src/database/migrate.js) (up/down/status/verify), [`seed.js`](backend/src/database/seed.js) with idempotent [`seeds/`](backend/src/database/seeds) and [`factories/`](backend/src/database/factories), and [`promoteAdmin.js`](backend/src/database/promoteAdmin.js) (`npm run admin:promote -- <email>`).
+
+---
+
+### 6. Views Layer (`backend/src/views/`)
+
+All browser interfaces are server-rendered using modular JavaScript template-literal renderers with `escapeHtml` sanitization against XSS:
+
+* **Portal & Error Pages:** [`homeView.js`](backend/src/views/homeView.js), [`aboutView.js`](backend/src/views/aboutView.js), [`notFoundView.js`](backend/src/views/notFoundView.js) (branded 404 page with 5-second auto-redirect).
+* **Authentication & Profile:** [`authView.js`](backend/src/views/authView.js) (login and registration forms), [`profileView.js`](backend/src/views/profileView.js) (personal profile management).
+* **Domain & Admin Views:** [`userView.js`](backend/src/views/userView.js), [`userJobsView.js`](backend/src/views/userJobsView.js), [`apiUserView.js`](backend/src/views/apiUserView.js), [`announcementView.js`](backend/src/views/announcementView.js), [`jobPostingView.js`](backend/src/views/jobPostingView.js), [`applicationView.js`](backend/src/views/applicationView.js), and [`adminView.js`](backend/src/views/adminView.js).
+* **Shared Navigation Helper:** [`navAuthHelper.js`](backend/src/views/navAuthHelper.js) renders role-aware navigation links and authentication controls consistently across pages.
+
+---
+
+### 7. Middlewares (`backend/src/middlewares/`)
+
+Cross-cutting request/response concerns are isolated in `backend/src/middlewares/`:
+
+* **Observability & Error Handling:**
+  * [`loggerMiddleware.js`](backend/src/middlewares/loggerMiddleware.js): Logs `HH:mm:ss METHOD URL STATUS DURATION ms` on every completed response.
+  * [`notFoundMiddleware.js`](backend/src/middlewares/notFoundMiddleware.js): Catches unmatched routes, records them via `errorLogger.js`, and returns JSON (`404`) for API/JSON clients or `notFoundView.js` HTML for browsers.
+  * [`errorHandlerMiddleware.js`](backend/src/middlewares/errorHandlerMiddleware.js): Four-argument centralized Express error handler that logs full stack traces to terminal and file while returning sanitized client responses.
+  * [`errorLogger.js`](backend/src/middlewares/errorLogger.js): Dependency-free append-only logger writing 404 and error entries to `backend/logs/error.logs`.
+* **Authentication & Authorization:**
+  * [`authContextMiddleware.js`](backend/src/middlewares/authContextMiddleware.js): Hydrates `req.user` and `res.locals.currentUser` from `req.session.userId`.
+  * [`requireAuthMiddleware.js`](backend/src/middlewares/requireAuthMiddleware.js): Enforces authenticated access (`401` JSON for API/JSON, redirect to `/login?authRequired=1` for browsers).
+  * [`requireAdminMiddleware.js`](backend/src/middlewares/requireAdminMiddleware.js): Enforces `req.user.auth_role === 'admin'` (`403 Forbidden` for authenticated non-admins).
+* **CSRF Protection (Per-Session Synchronizer Tokens):**
+  * [`adminCsrfMiddleware.js`](backend/src/middlewares/adminCsrfMiddleware.js): Protects `/admin/*` form `POST` mutations.
+  * [`profileCsrfMiddleware.js`](backend/src/middlewares/profileCsrfMiddleware.js): Protects `/profile` `POST` updates.
+  * [`applicationCsrfMiddleware.js`](backend/src/middlewares/applicationCsrfMiddleware.js): Protects `/applications` and nested job application MVC mutations while keeping unauthenticated guest `POST` submissions exempt.
+  * [`mvcCsrfFactory.js`](backend/src/middlewares/mvcCsrfFactory.js): Factory creating session-bound CSRF middlewares (`userCsrfProtection`, `jobPostingCsrfProtection`, `announcementCsrfProtection`).
+
+---
+
+### 8. Configuration and Application Entry Point
+
+* **Database Configuration ([`backend/src/config/db.js`](backend/src/config/db.js)):**
+  * Loads environment variables via `dotenv` from the project root or `backend/` `.env` files.
+  * Resolves `DB_HOST` dynamically via `dns.lookup`: when `DB_HOST=db` (Docker Compose default) is not resolvable locally, it falls back automatically to `localhost`.
+  * Exports `getDbConfig`, `createConnection` (with startup retry logic), `getPool` (singleton `mysql2/promise` pool), and `testConnection`.
+* **Session Configuration ([`backend/src/config/session.js`](backend/src/config/session.js)):**
+  * Configures `express-session` with `express-mysql-session` backed by the `sessions` table (`Migration 008`) through a pool adapter delegating to `db.js`.
+  * Reads `SESSION_SECRET` (mandatory when `NODE_ENV=production`), `SESSION_COOKIE_NAME`, `SESSION_MAX_AGE_MS`, and `COOKIE_SECURE`, and exports shared `httpOnly` / `sameSite: 'lax'` cookie options.
+* **Application Entry Point ([`backend/src/app.js`](backend/src/app.js)):**
+  * Configured as `"main": "src/app.js"` and `"start": "node src/app.js"` in [`backend/package.json`](backend/package.json).
+  * Initializes Express, optionally enables `trust proxy` (`NODE_ENV=production` or `TRUST_PROXY=true`), registers global middlewares in order (`loggerMiddleware` → `cors()` → `express.json()` → `express.urlencoded()` → `sessionMiddleware` → `attachCurrentUser`), mounts all MVC, API, nested, health, and Swagger UI routes, registers `notFoundMiddleware` and `errorHandlerMiddleware` last, and listens on `process.env.PORT || 3000`.
+
+---
+
+## 🌐 External Services
+
+### Mailing / Email Service
+
+> ℹ️ **Implementation Status: Planned (Not Yet Implemented)**
+> Mailtrap integration is **not yet implemented** in the current codebase. No SMTP client library (such as `nodemailer`), mail configuration module, or email-sending logic currently exists in `backend/package.json`, `backend/src/`, `.env.example`, or `docker-compose.yml`.
+
+#### Planned Service: Mailtrap
+
+**Mailtrap** is the planned external email service for the Alumni Tracking System. It is intended to provide a safe SMTP sandbox and email testing/delivery workflow during development and future transactional notification features (such as account registration notices, password-related flows, or application status notifications) without sending test emails to real inboxes.
+
+#### Planned SMTP Configuration & Environment Variables
+
+When the email service is implemented in a future iteration, SMTP settings will be injected exclusively through environment variables (stored in `.env` and excluded from version control, with template placeholders added to `.env.example`) rather than hardcoded in source files.
+
+Expected configuration parameters to be introduced once integrated:
+
+| Planned Environment Variable | Purpose |
+| :--- | :--- |
+| `MAIL_HOST` *(or `SMTP_HOST`)* | Mailtrap SMTP server hostname provided by the Mailtrap inbox/account configuration. |
+| `MAIL_PORT` *(or `SMTP_PORT`)* | Mailtrap SMTP port provided by the Mailtrap configuration. |
+| `MAIL_USER` *(or `SMTP_USER`)* | Mailtrap SMTP username / authentication identifier. |
+| `MAIL_PASS` *(or `SMTP_PASS`)* | Mailtrap SMTP password / secret token (never committed to Git). |
+| `MAIL_FROM` | Default sender email address used for outgoing system messages. |
+
+*Note: Exact variable names, Mailtrap host/port values, TLS settings, and concrete mail transport code will be finalized and verified when the Mailtrap integration task is implemented.*
+
