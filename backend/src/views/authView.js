@@ -4,6 +4,7 @@
  */
 
 const { NAV_AUTH_CSS, renderNavbarLinks } = require('./navAuthHelper');
+const { TURNSTILE_SCRIPT_URL } = require('../config/turnstile');
 
 /**
  * Escapes HTML special characters to prevent XSS vulnerabilities.
@@ -21,6 +22,32 @@ const escapeHtml = (str) => {
 };
 
 /**
+ * Renders the Cloudflare Turnstile widget block only when enabled and configured.
+ * Escapes the public site key and never touches any secret key.
+ *
+ * @param {Object|null} turnstile
+ * @param {Object} [fieldErrors={}]
+ * @returns {string}
+ */
+const renderTurnstileWidget = (turnstile = null, fieldErrors = {}) => {
+  const isEnabled = Boolean(
+    turnstile &&
+    turnstile.enabled &&
+    typeof turnstile.siteKey === 'string' &&
+    turnstile.siteKey.trim()
+  );
+  if (!isEnabled) {
+    return '';
+  }
+
+  return `
+        <div class="form-group full-width" style="margin-top: 8px;">
+          <div class="cf-turnstile" data-sitekey="${escapeHtml(turnstile.siteKey.trim())}" data-theme="dark"></div>
+          ${fieldErrors && fieldErrors.turnstile ? `<div class="field-error">${escapeHtml(fieldErrors.turnstile)}</div>` : ''}
+        </div>`;
+};
+
+/**
  * Renders the shared Full Midnight page layout for authentication/registration pages.
  *
  * @param {string} title
@@ -28,9 +55,13 @@ const escapeHtml = (str) => {
  * @param {Object} [options]
  * @param {string} [options.activePage='register']
  * @param {Object|null} [options.currentUser=null]
+ * @param {boolean} [options.includeTurnstileScript=false]
  * @returns {string} HTML string
  */
-const getLayout = (title, content, { activePage = 'register', currentUser = null } = {}) => {
+const getLayout = (title, content, { activePage = 'register', currentUser = null, includeTurnstileScript = false } = {}) => {
+  const turnstileScriptTag = includeTurnstileScript
+    ? `\n  <script src="${escapeHtml(TURNSTILE_SCRIPT_URL)}" async defer></script>`
+    : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -40,7 +71,7 @@ const getLayout = (title, content, { activePage = 'register', currentUser = null
   <title>${escapeHtml(title)} - Alumni Tracking System</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300..700;1,9..40,300..700&family=Space+Grotesk:wght@400..700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300..700;1,9..40,300..700&family=Space+Grotesk:wght@400..700&display=swap" rel="stylesheet">${turnstileScriptTag}
   <style>
     :root {
       --midnight-navy: #101827;
@@ -825,7 +856,8 @@ const renderRegisterPage = ({
   errors = [],
   fieldErrors = {},
   successMessage = '',
-  currentUser = null
+  currentUser = null,
+  turnstile = null
 } = {}) => {
   const safeName = escapeHtml(values.name || '');
   const safeEmail = escapeHtml(values.email || '');
@@ -986,6 +1018,8 @@ const renderRegisterPage = ({
           </div>
         </div>
 
+        ${renderTurnstileWidget(turnstile, fieldErrors)}
+
         <div class="actions-cluster">
           <button type="submit" id="registerSubmitBtn" class="btn btn-lime">Create Account</button>
           <a href="/login" class="btn btn-secondary-dark">Already have an account? Login</a>
@@ -995,7 +1029,11 @@ const renderRegisterPage = ({
     </div>
   `;
 
-  return getLayout('Register', content, { activePage: 'register', currentUser });
+  return getLayout('Register', content, {
+    activePage: 'register',
+    currentUser,
+    includeTurnstileScript: Boolean(turnstile && turnstile.enabled && turnstile.siteKey)
+  });
 };
 
 /**
@@ -1017,7 +1055,8 @@ const renderLoginPage = ({
   fieldErrors = {},
   successMessage = '',
   infoMessage = '',
-  currentUser = null
+  currentUser = null,
+  turnstile = null
 } = {}) => {
   const safeEmail = escapeHtml(values.email || '');
 
@@ -1113,6 +1152,8 @@ const renderLoginPage = ({
           ${fieldErrors.password ? `<div class="field-error">${escapeHtml(fieldErrors.password)}</div>` : ''}
         </div>
 
+        ${renderTurnstileWidget(turnstile, fieldErrors)}
+
         <div class="actions-cluster">
           <button type="submit" id="loginSubmitBtn" class="btn btn-lime">Sign In</button>
           <a href="/forgot-password" class="btn btn-secondary-dark">Forgot your password?</a>
@@ -1123,7 +1164,11 @@ const renderLoginPage = ({
     </div>
   `;
 
-  return getLayout('Login', content, { activePage: 'login', currentUser });
+  return getLayout('Login', content, {
+    activePage: 'login',
+    currentUser,
+    includeTurnstileScript: Boolean(turnstile && turnstile.enabled && turnstile.siteKey)
+  });
 };
 
 /**
@@ -1135,7 +1180,8 @@ const renderForgotPasswordPage = ({
   fieldErrors = {},
   successMessage = '',
   currentUser = null,
-  csrfToken = ''
+  csrfToken = '',
+  turnstile = null
 } = {}) => {
   const safeEmail = escapeHtml(values.email || '');
 
@@ -1197,6 +1243,8 @@ const renderForgotPasswordPage = ({
           ${fieldErrors.email ? `<div class="field-error">${escapeHtml(fieldErrors.email)}</div>` : ''}
         </div>
 
+        ${renderTurnstileWidget(turnstile, fieldErrors)}
+
         <div class="actions-cluster">
           <button type="submit" id="forgotPasswordSubmitBtn" class="btn btn-lime">Send Reset Link</button>
           <a href="/login" class="btn btn-secondary-dark">Back to Sign In</a>
@@ -1205,7 +1253,11 @@ const renderForgotPasswordPage = ({
     </div>
   `;
 
-  return getLayout('Forgot Password', content, { activePage: 'login', currentUser });
+  return getLayout('Forgot Password', content, {
+    activePage: 'login',
+    currentUser,
+    includeTurnstileScript: Boolean(turnstile && turnstile.enabled && turnstile.siteKey)
+  });
 };
 
 /**

@@ -1470,3 +1470,46 @@ npm run test:admin-mail:unit
 npm run test:auth-mail:unit
 ```
 
+---
+
+### Bot Protection (Cloudflare Turnstile)
+
+The application integrates **Cloudflare Turnstile** as its second external service to protect public authentication forms (`POST /register`, `POST /login`, and `POST /forgot-password`) against automated bots, credential stuffing, and email flooding without replacing existing CSRF or rate-limiting controls.
+
+* **Configuration ([`backend/src/config/turnstile.js`](backend/src/config/turnstile.js)):**
+  * Disabled by default (`TURNSTILE_ENABLED=false`) so local development and automated HTTP test suites work out of the box.
+  * Exposes `getTurnstileStatus()` and `getTurnstileClientConfig()` without ever revealing `TURNSTILE_SECRET_KEY`.
+* **Verification Service ([`backend/src/services/turnstileService.js`](backend/src/services/turnstileService.js)):**
+  * Uses native Node.js `fetch` and `AbortController` (no extra npm packages) to verify `cf-turnstile-response` against `https://challenges.cloudflare.com/turnstile/v0/siteverify`.
+  * Enforces strict **fail-closed** behavior whenever `TURNSTILE_ENABLED=true`: missing/invalid/over-2048-character tokens return HTTP `400`; misconfiguration, timeouts, HTTP errors, invalid JSON, or network errors return HTTP `503`.
+  * Never logs raw tokens, `TURNSTILE_SECRET_KEY`, or internal Cloudflare error codes to users.
+* **Views ([`backend/src/views/authView.js`](backend/src/views/authView.js)):**
+  * Conditionally loads `https://challenges.cloudflare.com/turnstile/v0/api.js` and renders `<div class="cf-turnstile" data-sitekey="..." data-theme="dark"></div>` inside the Register, Login, and Forgot Password forms only when Turnstile is enabled and configured.
+
+#### Turnstile Environment Variables
+
+| Environment Variable | Default | Description |
+| :--- | :--- | :--- |
+| `TURNSTILE_ENABLED` | `false` | Enables (`true`) or disables (`false`) Cloudflare Turnstile verification. |
+| `TURNSTILE_SITE_KEY` | *(empty)* | Public Cloudflare Turnstile site key rendered in the widget (safe for HTML). |
+| `TURNSTILE_SECRET_KEY` | *(empty)* | Private Cloudflare Turnstile secret key used server-side for `siteverify` (stored in `.env` only, never committed). |
+| `TURNSTILE_TIMEOUT_MS` | `5000` | Timeout in milliseconds (`500`–`30000`) for `siteverify` requests. |
+
+#### Local Browser Testing with Cloudflare Official Test Keys
+
+For manual browser testing without a production domain, you may temporarily set `TURNSTILE_ENABLED=true` in your local `.env` with Cloudflare's official dummy test keys:
+
+* **Always-pass site key:** `1x00000000000000000000AA` / **Always-pass secret key:** `1x0000000000000000000000000000000AA`
+* **Always-block site key:** `2x00000000000000000000AB` / **Always-fail secret key:** `2x0000000000000000000000000000000AA`
+
+> ⚠️ **Production Warning:** Never use Cloudflare's dummy test keys in production. Always generate domain-bound production keys in the Cloudflare Dashboard and store `TURNSTILE_SECRET_KEY` strictly in server environment variables.
+
+#### Turnstile Unit Tests (Offline / Mocked Fetch)
+
+Run the offline Turnstile unit suite from the **`backend/`** directory (no external network requests required):
+
+```bash
+cd backend
+npm run test:turnstile:unit
+```
+

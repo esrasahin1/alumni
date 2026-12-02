@@ -1,6 +1,7 @@
 const userModel = require('../models/userModel');
 const passwordResetModel = require('../models/passwordResetModel');
 const mailService = require('../services/mailService');
+const turnstileService = require('../services/turnstileService');
 const authView = require('../views/authView');
 const { hashPassword, verifyPassword } = require('../utils/passwordUtils');
 const { SESSION_COOKIE_NAME, getSessionCookieOptions } = require('../config/session');
@@ -145,24 +146,6 @@ function validateRegistrationInput(body = {}) {
 }
 
 /**
- * GET /register
- * Renders the HTML registration page (and success banner after redirect-after-post).
- */
-const showRegisterPage = (req, res) => {
-  const isRegistered = req && req.query && req.query.registered === '1';
-  const successMessage = isRegistered
-    ? 'Your account has been created successfully. You can now use the portal.'
-    : '';
-
-  const html = authView.renderRegisterPage({
-    successMessage,
-    currentUser: req && req.user ? req.user : null
-  });
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  return res.status(200).send(html);
-};
-
-/**
  * Validates submitted login credentials.
  * Preserves only normalized email; never preserves password.
  *
@@ -200,97 +183,6 @@ function validateLoginInput(body = {}) {
     parsedData: { email, password }
   };
 }
-
-/**
- * GET /login
- * Renders the HTML login page (and logout/authRequired banner when redirected).
- */
-const showLoginPage = (req, res) => {
-  const isLoggedOut = req && req.query && req.query.loggedOut === '1';
-  const isPasswordReset = req && req.query && req.query.passwordReset === '1';
-  const isAuthRequired = req && req.query && req.query.authRequired === '1';
-
-  let successMessage = '';
-  if (isPasswordReset) {
-    successMessage = 'Your password has been reset successfully. Please sign in with your new password.';
-  } else if (isLoggedOut) {
-    successMessage = 'You have been logged out successfully.';
-  }
-  const infoMessage = isAuthRequired
-    ? 'Please sign in to access that page.'
-    : '';
-
-  const html = authView.renderLoginPage({
-    successMessage,
-    infoMessage,
-    currentUser: req && req.user ? req.user : null
-  });
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  return res.status(200).send(html);
-};
-
-/**
- * POST /login
- * Authenticates user credentials via verifyPassword(), regenerates session ID,
- * stores minimal user identity (userId) in session, and redirects to home.
- */
-const login = async (req, res, next) => {
-  const { errors, fieldErrors, values, parsedData } = validateLoginInput(req && req.body);
-
-  if (errors.length > 0) {
-    const html = authView.renderLoginPage({
-      values,
-      errors,
-      fieldErrors,
-      currentUser: req && req.user ? req.user : null
-    });
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.status(400).send(html);
-  }
-
-  try {
-    const user = await userModel.getUserByEmail(parsedData.email);
-    const isValid = Boolean(
-      user &&
-      typeof user.password_hash === 'string' &&
-      user.password_hash.length > 0 &&
-      (await verifyPassword(parsedData.password, user.password_hash))
-    );
-
-    if (!isValid) {
-      const invalidMsg = 'Invalid email or password.';
-      const html = authView.renderLoginPage({
-        values,
-        errors: [invalidMsg],
-        currentUser: null
-      });
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      return res.status(401).send(html);
-    }
-
-    if (!req.session || typeof req.session.regenerate !== 'function') {
-      return next(new Error('Session middleware is not configured.'));
-    }
-
-    return req.session.regenerate((regenErr) => {
-      if (regenErr) {
-        return next(regenErr);
-      }
-
-      // Store only the minimum required user identity in the session
-      req.session.userId = user.id;
-
-      return req.session.save((saveErr) => {
-        if (saveErr) {
-          return next(saveErr);
-        }
-        return res.redirect(303, '/');
-      });
-    });
-  } catch (error) {
-    return next(error);
-  }
-};
 
 /**
  * POST /logout
@@ -457,11 +349,42 @@ function createAuthHandlers(deps = {}) {
   const injectedUserModel = deps.userModel || userModel;
   const injectedResetModel = deps.passwordResetModel || passwordResetModel;
   const injectedMailService = deps.mailService || mailService;
+  const injectedTurnstileService = deps.turnstileService ||
+    (deps.env ? turnstileService.createTurnstileService({ env: deps.env }) : turnstileService);
   const injectedRateLimiter = deps.rateLimiter || createForgotPasswordRateLimiter();
   const getEnv = typeof deps.env === 'function' ? deps.env : () => (deps.env || process.env);
   const logError = typeof deps.logError === 'function' ? deps.logError : (msg) => console.error(msg);
 
+  const getClientIp = (req) =>
+    (req && (req.ip || (req.connection && req.connection.remoteAddress))) || '';
+
+  const getTurnstileViewConfig = () => {
+    if (typeof injectedTurnstileService.getClientConfig === 'function') {
+      return injectedTurnstileService.getClientConfig();
+    }
+    if (typeof injectedTurnstileService.getTurnstileClientConfig === 'function') {
+      return injectedTurnstileService.getTurnstileClientConfig();
+    }
+    return { enabled: false, siteKey: '' };
+  };
+
+  const showRegisterPage = (req, res) => {
+    const isRegistered = req && req.query && req.query.registered === '1';
+    const successMessage = isRegistered
+      ? 'Your account has been created successfully. You can now use the portal.'
+      : '';
+
+    const html = authView.renderRegisterPage({
+      successMessage,
+      currentUser: req && req.user ? req.user : null,
+      turnstile: getTurnstileViewConfig()
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.status(200).send(html);
+  };
+
   const registerHandler = async (req, res, next) => {
+    const turnstile = getTurnstileViewConfig();
     const { errors, fieldErrors, values, parsedData } = validateRegistrationInput(req && req.body);
 
     if (errors.length > 0) {
@@ -469,10 +392,30 @@ function createAuthHandlers(deps = {}) {
         values,
         errors,
         fieldErrors,
-        currentUser: req && req.user ? req.user : null
+        currentUser: req && req.user ? req.user : null,
+        turnstile
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.status(400).send(html);
+    }
+
+    const turnstileToken = req && req.body ? req.body['cf-turnstile-response'] : undefined;
+    const verification = await injectedTurnstileService.verifyTurnstileToken({
+      token: turnstileToken,
+      remoteIp: getClientIp(req)
+    });
+    if (!verification || !verification.success) {
+      const msg = (verification && verification.userMessage) ||
+        'Security verification failed. Please complete the challenge and try again.';
+      const html = authView.renderRegisterPage({
+        values,
+        errors: [msg],
+        fieldErrors: { turnstile: msg },
+        currentUser: req && req.user ? req.user : null,
+        turnstile
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status((verification && verification.statusCode) || 400).send(html);
     }
 
     try {
@@ -507,7 +450,8 @@ function createAuthHandlers(deps = {}) {
           values,
           errors: [dupMessage],
           fieldErrors: { email: dupMessage },
-          currentUser: req && req.user ? req.user : null
+          currentUser: req && req.user ? req.user : null,
+          turnstile
         });
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         return res.status(409).send(html);
@@ -517,16 +461,123 @@ function createAuthHandlers(deps = {}) {
     }
   };
 
+  const showLoginPage = (req, res) => {
+    const isLoggedOut = req && req.query && req.query.loggedOut === '1';
+    const isPasswordReset = req && req.query && req.query.passwordReset === '1';
+    const isAuthRequired = req && req.query && req.query.authRequired === '1';
+
+    let successMessage = '';
+    if (isPasswordReset) {
+      successMessage = 'Your password has been reset successfully. Please sign in with your new password.';
+    } else if (isLoggedOut) {
+      successMessage = 'You have been logged out successfully.';
+    }
+    const infoMessage = isAuthRequired
+      ? 'Please sign in to access that page.'
+      : '';
+
+    const html = authView.renderLoginPage({
+      successMessage,
+      infoMessage,
+      currentUser: req && req.user ? req.user : null,
+      turnstile: getTurnstileViewConfig()
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.status(200).send(html);
+  };
+
+  const loginHandler = async (req, res, next) => {
+    const turnstile = getTurnstileViewConfig();
+    const { errors, fieldErrors, values, parsedData } = validateLoginInput(req && req.body);
+
+    if (errors.length > 0) {
+      const html = authView.renderLoginPage({
+        values,
+        errors,
+        fieldErrors,
+        currentUser: req && req.user ? req.user : null,
+        turnstile
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(400).send(html);
+    }
+
+    const turnstileToken = req && req.body ? req.body['cf-turnstile-response'] : undefined;
+    const verification = await injectedTurnstileService.verifyTurnstileToken({
+      token: turnstileToken,
+      remoteIp: getClientIp(req)
+    });
+    if (!verification || !verification.success) {
+      const msg = (verification && verification.userMessage) ||
+        'Security verification failed. Please complete the challenge and try again.';
+      const html = authView.renderLoginPage({
+        values,
+        errors: [msg],
+        fieldErrors: { turnstile: msg },
+        currentUser: req && req.user ? req.user : null,
+        turnstile
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status((verification && verification.statusCode) || 400).send(html);
+    }
+
+    try {
+      const user = await injectedUserModel.getUserByEmail(parsedData.email);
+      const isValid = Boolean(
+        user &&
+        typeof user.password_hash === 'string' &&
+        user.password_hash.length > 0 &&
+        (await verifyPassword(parsedData.password, user.password_hash))
+      );
+
+      if (!isValid) {
+        const invalidMsg = 'Invalid email or password.';
+        const html = authView.renderLoginPage({
+          values,
+          errors: [invalidMsg],
+          currentUser: null,
+          turnstile
+        });
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.status(401).send(html);
+      }
+
+      if (!req.session || typeof req.session.regenerate !== 'function') {
+        return next(new Error('Session middleware is not configured.'));
+      }
+
+      return req.session.regenerate((regenErr) => {
+        if (regenErr) {
+          return next(regenErr);
+        }
+
+        // Store only the minimum required user identity in the session
+        req.session.userId = user.id;
+
+        return req.session.save((saveErr) => {
+          if (saveErr) {
+            return next(saveErr);
+          }
+          return res.redirect(303, '/');
+        });
+      });
+    } catch (error) {
+      return next(error);
+    }
+  };
+
   const showForgotPasswordPage = (req, res) => {
     const html = authView.renderForgotPasswordPage({
       currentUser: req && req.user ? req.user : null,
-      csrfToken: getPasswordResetCsrfToken(req, res)
+      csrfToken: getPasswordResetCsrfToken(req, res),
+      turnstile: getTurnstileViewConfig()
     });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     return res.status(200).send(html);
   };
 
   const requestPasswordReset = async (req, res, next) => {
+    const turnstile = getTurnstileViewConfig();
     const csrfToken = getPasswordResetCsrfToken(req, res);
     const { errors, fieldErrors, values, parsedData } = validateForgotPasswordInput(req && req.body);
 
@@ -536,22 +587,44 @@ function createAuthHandlers(deps = {}) {
         errors,
         fieldErrors,
         currentUser: req && req.user ? req.user : null,
-        csrfToken
+        csrfToken,
+        turnstile
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.status(400).send(html);
     }
 
-    const clientIp = (req && (req.ip || (req.connection && req.connection.remoteAddress))) || 'unknown';
+    const clientIp = getClientIp(req) || 'unknown';
     if (!injectedRateLimiter.check({ ip: clientIp, email: parsedData.email })) {
       const html = authView.renderForgotPasswordPage({
         values,
         errors: ['Too many password reset requests. Please try again later.'],
         currentUser: req && req.user ? req.user : null,
-        csrfToken
+        csrfToken,
+        turnstile
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.status(429).send(html);
+    }
+
+    const turnstileToken = req && req.body ? req.body['cf-turnstile-response'] : undefined;
+    const verification = await injectedTurnstileService.verifyTurnstileToken({
+      token: turnstileToken,
+      remoteIp: getClientIp(req)
+    });
+    if (!verification || !verification.success) {
+      const msg = (verification && verification.userMessage) ||
+        'Security verification failed. Please complete the challenge and try again.';
+      const html = authView.renderForgotPasswordPage({
+        values,
+        errors: [msg],
+        fieldErrors: { turnstile: msg },
+        currentUser: req && req.user ? req.user : null,
+        csrfToken,
+        turnstile
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status((verification && verification.statusCode) || 400).send(html);
     }
 
     try {
@@ -582,7 +655,8 @@ function createAuthHandlers(deps = {}) {
       const html = authView.renderForgotPasswordPage({
         successMessage: GENERIC_FORGOT_PASSWORD_MESSAGE,
         currentUser: req && req.user ? req.user : null,
-        csrfToken
+        csrfToken,
+        turnstile
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.status(200).send(html);
@@ -680,7 +754,10 @@ function createAuthHandlers(deps = {}) {
   };
 
   return {
+    showRegisterPage,
     register: registerHandler,
+    showLoginPage,
+    login: loginHandler,
     showForgotPasswordPage,
     requestPasswordReset,
     showResetPasswordPage,
@@ -702,10 +779,10 @@ module.exports = {
   validateForgotPasswordInput,
   validateResetPasswordInput,
   createAuthHandlers,
-  showRegisterPage,
+  showRegisterPage: defaultAuthHandlers.showRegisterPage,
   register: defaultAuthHandlers.register,
-  showLoginPage,
-  login,
+  showLoginPage: defaultAuthHandlers.showLoginPage,
+  login: defaultAuthHandlers.login,
   logout,
   showForgotPasswordPage: defaultAuthHandlers.showForgotPasswordPage,
   requestPasswordReset: defaultAuthHandlers.requestPasswordReset,
