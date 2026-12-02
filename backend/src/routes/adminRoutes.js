@@ -10,6 +10,10 @@ router.use(requireAuth, requireAdmin, adminCsrfProtection);
 
 router.get('/', adminController.showDashboard);
 
+// Mailtrap Email Sandbox Mail Test (Admin + CSRF protected)
+router.get('/mail-test', adminController.showMailTestPage);
+router.post('/mail-test', adminController.sendAdminTestEmail);
+
 // Users management
 router.get('/users', adminController.listUsers);
 router.post('/users', adminController.createUser);

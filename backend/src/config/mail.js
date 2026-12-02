@@ -17,6 +17,21 @@ for (const envPath of envPaths) {
 }
 
 const MAIL_PROVIDER = 'mailtrap';
+const MAILTRAP_SANDBOX_HOST = 'sandbox.smtp.mailtrap.io';
+
+/**
+ * Strictly validates that the provided SMTP host is the exact Mailtrap Email Sandbox host.
+ * Rejects other SMTP servers, lookalike domains, and subdomains.
+ *
+ * @param {*} host
+ * @returns {boolean}
+ */
+function isMailtrapSandboxHost(host) {
+  if (typeof host !== 'string') {
+    return false;
+  }
+  return host.trim().toLowerCase() === MAILTRAP_SANDBOX_HOST;
+}
 
 /**
  * Trims a string value safely.
@@ -148,6 +163,7 @@ function getMailConfigurationStatus(env = process.env) {
     provider: config.provider,
     configured: config.configured,
     host: config.host || null,
+    isSandboxHost: isMailtrapSandboxHost(config.host),
     port: config.port,
     secure: config.secure,
     from: config.from || null,
@@ -187,6 +203,8 @@ function redactSecrets(message, secrets = []) {
 
 module.exports = {
   MAIL_PROVIDER,
+  MAILTRAP_SANDBOX_HOST,
+  isMailtrapSandboxHost,
   getMailConfig,
   getMailConfigurationStatus,
   isMailConfigured,

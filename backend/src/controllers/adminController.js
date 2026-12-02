@@ -3,7 +3,11 @@ const announcementModel = require('../models/announcementModel');
 const jobPostingModel = require('../models/jobPostingModel');
 const applicationModel = require('../models/applicationModel');
 const { hashPassword } = require('../utils/passwordUtils');
+const { isMailtrapSandboxHost, MAILTRAP_SANDBOX_HOST } = require('../config/mail');
+const mailService = require('../services/mailService');
 const adminView = require('../views/adminView');
+
+const ADMIN_MAIL_TEST_RECIPIENT = 'sandbox-test@example.com';
 const {
   parsePositiveId,
   getAdminDashboardCounts,
@@ -727,8 +731,113 @@ const deleteApplication = async (req, res, next) => {
   }
 };
 
+// -------------------- MAIL TEST (MAILTRAP SANDBOX ONLY) --------------------
+
+const createAdminMailHandlers = (injectedMailService = mailService) => {
+  const showMailTestPage = (req, res, next) => {
+    try {
+      const mailStatus = injectedMailService.getMailStatus();
+      let warningMessage = '';
+      if (!mailStatus.configured) {
+        warningMessage = 'Mail service is not fully configured. Set the required MAIL_* environment variables in .env.';
+      } else if (!isMailtrapSandboxHost(mailStatus.host)) {
+        warningMessage = `Admin Mail Test is restricted strictly to ${MAILTRAP_SANDBOX_HOST}. Sending is disabled for the current SMTP host.`;
+      }
+
+      return res.send(
+        adminView.renderAdminMailTestPage({
+          mailStatus,
+          testRecipient: ADMIN_MAIL_TEST_RECIPIENT,
+          warningMessage,
+          currentUser: req.user,
+          csrfToken: req.adminCsrfToken || ''
+        })
+      );
+    } catch (error) {
+      return next(error);
+    }
+  };
+
+  const sendAdminTestEmail = async (req, res) => {
+    const mailStatus = injectedMailService.getMailStatus();
+    const baseViewParams = {
+      mailStatus,
+      testRecipient: ADMIN_MAIL_TEST_RECIPIENT,
+      currentUser: req.user,
+      csrfToken: req.adminCsrfToken || ''
+    };
+
+    if (!mailStatus.configured) {
+      const details = [];
+      if (Array.isArray(mailStatus.missingFields) && mailStatus.missingFields.length > 0) {
+        details.push(`Missing: ${mailStatus.missingFields.join(', ')}`);
+      }
+      if (Array.isArray(mailStatus.invalidFields) && mailStatus.invalidFields.length > 0) {
+        details.push(`Invalid: ${mailStatus.invalidFields.join(', ')}`);
+      }
+      const suffix = details.length > 0 ? ` (${details.join('; ')})` : '';
+      return res.status(503).send(
+        adminView.renderAdminMailTestPage({
+          ...baseViewParams,
+          errorMessage: `Mail service is not configured for sandbox testing.${suffix}`
+        })
+      );
+    }
+
+    if (!isMailtrapSandboxHost(mailStatus.host)) {
+      return res.status(403).send(
+        adminView.renderAdminMailTestPage({
+          ...baseViewParams,
+          errorMessage: `Blocked: Admin Mail Test is strictly restricted to Mailtrap Email Sandbox (${MAILTRAP_SANDBOX_HOST}).`
+        })
+      );
+    }
+
+    try {
+      const requestedBy = req.user
+        ? (req.user.email || req.user.name || `Admin #${req.user.id}`)
+        : 'Admin';
+
+      const result = await injectedMailService.sendTestEmail({
+        to: ADMIN_MAIL_TEST_RECIPIENT,
+        requestedBy
+      });
+
+      return res.status(200).send(
+        adminView.renderAdminMailTestPage({
+          ...baseViewParams,
+          successMessage: 'Test email sent to Mailtrap Email Sandbox successfully.',
+          messageId: result && result.messageId ? String(result.messageId) : ''
+        })
+      );
+    } catch (error) {
+      const statusCode = error && Number.isInteger(error.statusCode) && error.statusCode >= 400
+        ? error.statusCode
+        : 502;
+      const safeMessage = error && typeof error.message === 'string' && error.message.trim()
+        ? error.message.trim()
+        : 'Failed to send test email to Mailtrap Email Sandbox.';
+
+      return res.status(statusCode).send(
+        adminView.renderAdminMailTestPage({
+          ...baseViewParams,
+          errorMessage: safeMessage
+        })
+      );
+    }
+  };
+
+  return { showMailTestPage, sendAdminTestEmail };
+};
+
+const { showMailTestPage, sendAdminTestEmail } = createAdminMailHandlers();
+
 module.exports = {
+  ADMIN_MAIL_TEST_RECIPIENT,
+  createAdminMailHandlers,
   showDashboard,
+  showMailTestPage,
+  sendAdminTestEmail,
   listUsers,
   createUser,
   showEditUser,

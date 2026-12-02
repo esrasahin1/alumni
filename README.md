@@ -1100,6 +1100,7 @@ The middleware pipeline can be validated across all five functional areas using 
   * `GET /admin/announcements`, `POST /admin/announcements`, `GET /admin/announcements/:id/edit`, `POST /admin/announcements/:id`, `POST /admin/announcements/:id/delete`
   * `GET /admin/job-postings`, `POST /admin/job-postings`, `GET /admin/job-postings/:id/edit`, `POST /admin/job-postings/:id`, `POST /admin/job-postings/:id/delete`
   * `GET /admin/applications`, `POST /admin/applications`, `GET /admin/applications/:id/edit`, `POST /admin/applications/:id`, `POST /admin/applications/:id/delete`
+  * `GET /admin/mail-test`, `POST /admin/mail-test` — Read-only Mailtrap Email Sandbox status and CSRF-protected sandbox test email trigger (fixed recipient `sandbox-test@example.com`).
 * **Protected Admin REST API (`/api/admin/*`):**
   * `GET /api/admin/summary`
   * Full CRUD endpoints (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`) for `/api/admin/users`, `/api/admin/announcements`, `/api/admin/job-postings`, and `/api/admin/applications`, documented with `requestBody` and response schemas in Swagger at `/api/swagger`.
@@ -1431,6 +1432,15 @@ Configure your Mailtrap Email Sandbox credentials in your local `.env` file (nev
 | `MAIL_FROM` | Yes | Default sender address for outgoing messages (e.g., `Alumni Tracking System <no-reply@alumni.local>`). |
 | `MAIL_SECURE` | No | `true` for implicit TLS (port `465`), `false` for STARTTLS/standard sandbox ports (defaults to `MAIL_PORT === 465`). |
 
+#### Admin Panel Mail Test (`/admin/mail-test`)
+
+Administrators can verify Mailtrap Email Sandbox delivery directly from the Admin Panel at **`GET /admin/mail-test`** (and trigger a test send via **`POST /admin/mail-test`**):
+
+* **Admin-Only & CSRF Protected:** Guarded by `requireAuth`, `requireAdmin` (`auth_role === 'admin'`), and `adminCsrfProtection`. Unauthenticated and non-admin requests are blocked (`302` / `403`).
+* **Strict Mailtrap Email Sandbox Guard:** The server strictly verifies `MAIL_HOST === 'sandbox.smtp.mailtrap.io'` (`isMailtrapSandboxHost`) before sending. Non-sandbox hosts, lookalike domains, and subdomains are rejected (`403`) so real users are never emailed.
+* **Fixed Test Recipient:** Test emails are always sent to the server-locked recipient `sandbox-test@example.com` (not editable via form input).
+* **Read-Only SMTP Status:** The page displays only safe status metadata (`configured`, `host`, `port`, `secure`, `from`, `hasAuthUser`, `hasAuthPass`). SMTP settings cannot be edited from the UI, and `MAIL_USER` / `MAIL_PASS` are never exposed in HTML, responses, or logs.
+
 #### Mail Unit Tests (Offline / Mock Transport)
 
 Run the automated mail unit tests from the **`backend/`** directory (no real SMTP connection or credentials required):
@@ -1438,5 +1448,6 @@ Run the automated mail unit tests from the **`backend/`** directory (no real SMT
 ```bash
 cd backend
 npm run test:mail:unit
+npm run test:admin-mail:unit
 ```
 

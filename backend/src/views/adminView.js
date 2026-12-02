@@ -24,7 +24,8 @@ const getAdminLayout = (title, activeSection, content, currentUser = null) => {
     { key: 'users', href: '/admin/users', label: 'Users' },
     { key: 'announcements', href: '/admin/announcements', label: 'Announcements' },
     { key: 'job-postings', href: '/admin/job-postings', label: 'Job Postings' },
-    { key: 'applications', href: '/admin/applications', label: 'Applications' }
+    { key: 'applications', href: '/admin/applications', label: 'Applications' },
+    { key: 'mail-test', href: '/admin/mail-test', label: 'Mail Test' }
   ]
     .map(
       (tab) =>
@@ -590,6 +591,7 @@ const renderAdminDashboard = ({ counts = {}, currentUser = null }) => {
         <a href="/admin/announcements" class="btn btn-secondary">Publish Announcement</a>
         <a href="/admin/job-postings" class="btn btn-secondary">Post New Job</a>
         <a href="/admin/applications" class="btn btn-secondary">Review Applications</a>
+        <a href="/admin/mail-test" class="btn btn-secondary">Mailtrap Mail Test</a>
       </div>
     </div>
   `;
@@ -1354,6 +1356,140 @@ const renderAdminApplicationEditPage = ({
   return getAdminLayout(`Edit Application #${application.id}`, 'applications', content, currentUser);
 };
 
+const renderAdminMailTestPage = ({
+  mailStatus = {},
+  testRecipient = 'sandbox-test@example.com',
+  successMessage = '',
+  errorMessage = '',
+  warningMessage = '',
+  messageId = '',
+  currentUser = null,
+  csrfToken = ''
+} = {}) => {
+  const configured = Boolean(mailStatus.configured);
+  const isSandboxHost = Boolean(mailStatus.isSandboxHost);
+  const missingFields = Array.isArray(mailStatus.missingFields) ? mailStatus.missingFields : [];
+  const invalidFields = Array.isArray(mailStatus.invalidFields) ? mailStatus.invalidFields : [];
+  const canSend = configured && isSandboxHost;
+
+  const statusBadge = configured
+    ? '<span class="pill pill-accepted">Configured</span>'
+    : '<span class="pill pill-rejected">Not Configured</span>';
+
+  const sandboxBadge = isSandboxHost
+    ? '<span class="pill pill-accepted">Verified (sandbox.smtp.mailtrap.io)</span>'
+    : '<span class="pill pill-rejected">Not Sandbox Host</span>';
+
+  const messageIdHtml = messageId
+    ? `<div class="alert alert-success"><strong>Delivery Reference (Message ID):</strong> <code>${escapeHtml(messageId)}</code></div>`
+    : '';
+
+  const diagnosticsRows = [];
+  if (missingFields.length > 0) {
+    diagnosticsRows.push(`
+      <tr>
+        <td><strong>Missing Environment Variables</strong></td>
+        <td><code>${escapeHtml(missingFields.join(', '))}</code></td>
+      </tr>
+    `);
+  }
+  if (invalidFields.length > 0) {
+    diagnosticsRows.push(`
+      <tr>
+        <td><strong>Invalid Environment Variables</strong></td>
+        <td><code>${escapeHtml(invalidFields.join(', '))}</code></td>
+      </tr>
+    `);
+  }
+
+  const content = `
+    ${renderAlerts({ successMessage, errorMessage, warningMessage })}
+    ${messageIdHtml}
+
+    <div class="card">
+      <h2>Mailtrap Email Sandbox Status (Read-Only)</h2>
+      <p class="card-subtitle">SMTP configuration is managed exclusively via server environment variables (<code>.env</code>). Credentials cannot be viewed or edited from this interface.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Setting</th>
+              <th>Current Value / Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Configuration Status</strong></td>
+              <td>${statusBadge}</td>
+            </tr>
+            <tr>
+              <td><strong>Provider</strong></td>
+              <td>${escapeHtml(mailStatus.provider || 'mailtrap')}</td>
+            </tr>
+            <tr>
+              <td><strong>SMTP Host</strong></td>
+              <td>${mailStatus.host ? `<code>${escapeHtml(mailStatus.host)}</code>` : '<span class="pill pill-muted">Not set</span>'}</td>
+            </tr>
+            <tr>
+              <td><strong>Mailtrap Sandbox Verification</strong></td>
+              <td>${sandboxBadge}</td>
+            </tr>
+            <tr>
+              <td><strong>SMTP Port</strong></td>
+              <td>${mailStatus.port !== null && mailStatus.port !== undefined ? `<code>${escapeHtml(String(mailStatus.port))}</code>` : '<span class="pill pill-muted">Not set</span>'}</td>
+            </tr>
+            <tr>
+              <td><strong>Secure (TLS)</strong></td>
+              <td><code>${mailStatus.secure ? 'true' : 'false'}</code></td>
+            </tr>
+            <tr>
+              <td><strong>Sender Address (MAIL_FROM)</strong></td>
+              <td>${mailStatus.from ? escapeHtml(mailStatus.from) : '<span class="pill pill-muted">Not set</span>'}</td>
+            </tr>
+            <tr>
+              <td><strong>Auth Username Present (MAIL_USER)</strong></td>
+              <td><code>${mailStatus.hasAuthUser ? 'true' : 'false'}</code></td>
+            </tr>
+            <tr>
+              <td><strong>Auth Password Present (MAIL_PASS)</strong></td>
+              <td><code>${mailStatus.hasAuthPass ? 'true' : 'false'}</code></td>
+            </tr>
+            ${diagnosticsRows.join('\n')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Send Sandbox Test Email</h2>
+      <p class="card-subtitle">Dispatches a single diagnostic email strictly to the Mailtrap Email Sandbox using a server-enforced test recipient. Real user email addresses are never targeted.</p>
+      <div class="table-wrap" style="margin-bottom: 1.25rem;">
+        <table>
+          <tbody>
+            <tr>
+              <td><strong>Fixed Test Recipient</strong></td>
+              <td><code>${escapeHtml(testRecipient)}</code> <span class="pill pill-user">Server-Locked</span></td>
+            </tr>
+            <tr>
+              <td><strong>Allowed SMTP Host</strong></td>
+              <td><code>sandbox.smtp.mailtrap.io</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <form method="POST" action="/admin/mail-test">
+        ${csrfField(csrfToken)}
+        <div class="actions-cell">
+          <button type="submit" class="btn btn-primary"${canSend ? '' : ' aria-disabled="true"'}>Send Test Email to Mailtrap Sandbox</button>
+          <a href="/admin" class="btn btn-secondary">Back to Overview</a>
+        </div>
+      </form>
+    </div>
+  `;
+
+  return getAdminLayout('Mail Test', 'mail-test', content, currentUser);
+};
+
 module.exports = {
   renderAdminErrorPage,
   renderAdminDashboard,
@@ -1364,5 +1500,6 @@ module.exports = {
   renderAdminJobPostingsPage,
   renderAdminJobPostingEditPage,
   renderAdminApplicationsPage,
-  renderAdminApplicationEditPage
+  renderAdminApplicationEditPage,
+  renderAdminMailTestPage
 };
