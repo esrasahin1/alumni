@@ -1115,6 +1115,7 @@ const renderLoginPage = ({
 
         <div class="actions-cluster">
           <button type="submit" id="loginSubmitBtn" class="btn btn-lime">Sign In</button>
+          <a href="/forgot-password" class="btn btn-secondary-dark">Forgot your password?</a>
           <a href="/register" class="btn btn-secondary-dark">Create an Account</a>
           <a href="/" class="btn btn-secondary-dark">Back to Home</a>
         </div>
@@ -1125,8 +1126,193 @@ const renderLoginPage = ({
   return getLayout('Login', content, { activePage: 'login', currentUser });
 };
 
+/**
+ * Renders the Forgot Password page (GET /forgot-password).
+ */
+const renderForgotPasswordPage = ({
+  values = {},
+  errors = [],
+  fieldErrors = {},
+  successMessage = '',
+  currentUser = null,
+  csrfToken = ''
+} = {}) => {
+  const safeEmail = escapeHtml(values.email || '');
+
+  const successBlock = successMessage
+    ? `
+      <div class="card card-success" role="status" aria-live="polite">
+        <div class="alert-title">✅ Check Your Email</div>
+        <p class="alert-success-text">${escapeHtml(successMessage)}</p>
+      </div>`
+    : '';
+
+  const errorBlock = errors.length > 0
+    ? `
+      <div class="card card-danger" role="alert" aria-live="assertive">
+        <div class="alert-title">⚠️ Unable to Process Request</div>
+        <ul class="error-list">
+          ${errors.map(err => `<li>${escapeHtml(err)}</li>`).join('')}
+        </ul>
+      </div>`
+    : '';
+
+  const content = `
+    <div class="breadcrumb-nav">
+      <a href="/">Home</a>
+      <span>/</span>
+      <a href="/login">Login</a>
+      <span>/</span>
+      <span>Forgot Password</span>
+    </div>
+
+    <div class="page-header">
+      <div class="page-eyebrow">🔑 ACCOUNT RECOVERY</div>
+      <h1 class="page-headline">Forgot Password <span class="badge badge-navy">Alumni Portal</span></h1>
+      <p class="page-subtitle">Enter your registered email address and we will send a single-use password reset link if an account exists.</p>
+    </div>
+
+    ${successBlock}
+    ${errorBlock}
+
+    <div class="card">
+      <h2 class="card-title">📧 Request Password Reset</h2>
+      <p class="card-description">Reset links expire automatically and can only be used once.</p>
+
+      <form id="forgotPasswordForm" action="/forgot-password" method="POST">
+        <input type="hidden" name="_csrf" value="${escapeHtml(csrfToken)}" />
+        <div class="form-group">
+          <label for="email">Email <span class="required-mark">*</span></label>
+          <input
+            type="email"
+            id="email"
+            name="email"
+            required
+            maxlength="255"
+            autocomplete="email"
+            value="${safeEmail}"
+            class="${fieldErrors.email ? 'input-error' : ''}"
+            placeholder="e.g. ayse.demir@alumni.edu.tr"
+          >
+          ${fieldErrors.email ? `<div class="field-error">${escapeHtml(fieldErrors.email)}</div>` : ''}
+        </div>
+
+        <div class="actions-cluster">
+          <button type="submit" id="forgotPasswordSubmitBtn" class="btn btn-lime">Send Reset Link</button>
+          <a href="/login" class="btn btn-secondary-dark">Back to Sign In</a>
+        </div>
+      </form>
+    </div>
+  `;
+
+  return getLayout('Forgot Password', content, { activePage: 'login', currentUser });
+};
+
+/**
+ * Renders the Reset Password page (GET /reset-password?token=...).
+ */
+const renderResetPasswordPage = ({
+  token = '',
+  tokenInvalid = false,
+  errors = [],
+  fieldErrors = {},
+  currentUser = null,
+  csrfToken = ''
+} = {}) => {
+  const errorBlock = errors.length > 0
+    ? `
+      <div class="card card-danger" role="alert" aria-live="assertive">
+        <div class="alert-title">⚠️ Password Reset Error</div>
+        <ul class="error-list">
+          ${errors.map(err => `<li>${escapeHtml(err)}</li>`).join('')}
+        </ul>
+      </div>`
+    : '';
+
+  const bodyCard = tokenInvalid
+    ? `
+      <div class="card">
+        <h2 class="card-title">⏳ Invalid or Expired Reset Link</h2>
+        <p class="card-description">This password reset link is invalid, has expired, or has already been used. Request a fresh link to continue.</p>
+        <div class="actions-cluster">
+          <a href="/forgot-password" class="btn btn-lime">Request New Reset Link</a>
+          <a href="/login" class="btn btn-secondary-dark">Back to Sign In</a>
+        </div>
+      </div>`
+    : `
+      <div class="card">
+        <h2 class="card-title">🔐 Choose a New Password</h2>
+        <p class="card-description">Your new password must be between 8 and 128 characters. All existing sessions will be signed out after resetting.</p>
+
+        <form id="resetPasswordForm" action="/reset-password" method="POST">
+          <input type="hidden" name="_csrf" value="${escapeHtml(csrfToken)}" />
+          <input type="hidden" name="token" value="${escapeHtml(token)}" />
+
+          <div class="form-group">
+            <label for="password">New Password <span class="required-mark">*</span></label>
+            <input
+              type="password"
+              id="password"
+              name="password"
+              required
+              minlength="8"
+              maxlength="128"
+              autocomplete="new-password"
+              class="${fieldErrors.password ? 'input-error' : ''}"
+              placeholder="Minimum 8 characters"
+            >
+            ${fieldErrors.password ? `<div class="field-error">${escapeHtml(fieldErrors.password)}</div>` : ''}
+          </div>
+
+          <div class="form-group">
+            <label for="confirm_password">Confirm New Password <span class="required-mark">*</span></label>
+            <input
+              type="password"
+              id="confirm_password"
+              name="confirm_password"
+              required
+              minlength="8"
+              maxlength="128"
+              autocomplete="new-password"
+              class="${fieldErrors.confirm_password ? 'input-error' : ''}"
+              placeholder="Re-enter your new password"
+            >
+            ${fieldErrors.confirm_password ? `<div class="field-error">${escapeHtml(fieldErrors.confirm_password)}</div>` : ''}
+          </div>
+
+          <div class="actions-cluster">
+            <button type="submit" id="resetPasswordSubmitBtn" class="btn btn-lime">Update Password</button>
+            <a href="/login" class="btn btn-secondary-dark">Back to Sign In</a>
+          </div>
+        </form>
+      </div>`;
+
+  const content = `
+    <div class="breadcrumb-nav">
+      <a href="/">Home</a>
+      <span>/</span>
+      <a href="/login">Login</a>
+      <span>/</span>
+      <span>Reset Password</span>
+    </div>
+
+    <div class="page-header">
+      <div class="page-eyebrow">🔑 ACCOUNT RECOVERY</div>
+      <h1 class="page-headline">Reset Password <span class="badge badge-navy">Alumni Portal</span></h1>
+      <p class="page-subtitle">Set a new password for your Alumni Tracking System account.</p>
+    </div>
+
+    ${errorBlock}
+    ${bodyCard}
+  `;
+
+  return getLayout('Reset Password', content, { activePage: 'login', currentUser });
+};
+
 module.exports = {
   escapeHtml,
   renderRegisterPage,
-  renderLoginPage
+  renderLoginPage,
+  renderForgotPasswordPage,
+  renderResetPasswordPage
 };

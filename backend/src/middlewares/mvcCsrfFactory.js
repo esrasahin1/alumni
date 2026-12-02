@@ -143,6 +143,12 @@ const announcementCsrf = createSessionCsrfProtection({
   backHref: '/announcements'
 });
 
+const passwordResetCsrf = createSessionCsrfProtection({
+  sessionKey: 'passwordResetCsrfToken',
+  localsKey: 'passwordResetCsrfToken',
+  backHref: '/forgot-password'
+});
+
 module.exports = {
   createSessionCsrfProtection,
   userCsrfProtection: userCsrf.middleware,
@@ -150,5 +156,7 @@ module.exports = {
   jobPostingCsrfProtection: jobPostingCsrf.middleware,
   getJobPostingCsrfToken: jobPostingCsrf.readToken,
   announcementCsrfProtection: announcementCsrf.middleware,
-  getAnnouncementCsrfToken: announcementCsrf.readToken
+  getAnnouncementCsrfToken: announcementCsrf.readToken,
+  passwordResetCsrfProtection: passwordResetCsrf.middleware,
+  getPasswordResetCsrfToken: passwordResetCsrf.readToken
 };

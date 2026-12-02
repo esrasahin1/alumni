@@ -23,7 +23,8 @@
     "test:my-apps:unit": "node test_my_applications_unit.js",
     "test:phase3:unit": "node test_user_pages_phase3_unit.js",
     "test:mail:unit": "node test_mail_unit.js",
-    "test:admin-mail:unit": "node test_admin_mail_unit.js"
+    "test:admin-mail:unit": "node test_admin_mail_unit.js",
+    "test:auth-mail:unit": "node test_auth_mail_unit.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

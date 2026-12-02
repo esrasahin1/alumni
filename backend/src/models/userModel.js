@@ -763,6 +763,57 @@ const promoteUserToAdminByEmail = async (email) => {
   }
 };
 
+/**
+ * Updates a user's scrypt password_hash in MySQL.
+ * Supports an optional existing transaction connection.
+ *
+ * @param {number|string} userId
+ * @param {string} passwordHash
+ * @param {Object|null} [connection=null]
+ * @returns {Promise<boolean>}
+ */
+const updateUserPasswordHash = async (userId, passwordHash, connection = null) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    return false;
+  }
+  if (typeof passwordHash !== 'string' || !passwordHash) {
+    throw new Error('A valid passwordHash is required.');
+  }
+
+  const executor = connection || (await getPool());
+  const [result] = await executor.query(
+    'UPDATE users SET password_hash = ? WHERE id = ?',
+    [passwordHash, numericUserId]
+  );
+
+  return Boolean(result && result.affectedRows === 1);
+};
+
+/**
+ * Deletes all active MySQL session records belonging to the specified userId.
+ * Uses the existing express-mysql-session `sessions` table without modifying its schema.
+ * Supports an optional existing transaction connection.
+ *
+ * @param {number|string} userId
+ * @param {Object|null} [connection=null]
+ * @returns {Promise<number>} Number of invalidated sessions
+ */
+const invalidateUserSessions = async (userId, connection = null) => {
+  const numericUserId = Number(userId);
+  if (!Number.isInteger(numericUserId) || numericUserId <= 0) {
+    return 0;
+  }
+
+  const executor = connection || (await getPool());
+  const [result] = await executor.query(
+    "DELETE FROM sessions WHERE JSON_VALID(data) AND JSON_EXTRACT(data, '$.userId') = ?",
+    [numericUserId]
+  );
+
+  return result && typeof result.affectedRows === 'number' ? result.affectedRows : 0;
+};
+
 module.exports = {
   users,
   ALLOWED_ADMIN_USER_ROLES,
@@ -778,6 +829,8 @@ module.exports = {
   createRegisteredUser,
   updateUser,
   updateOwnProfile,
+  updateUserPasswordHash,
+  invalidateUserSessions,
   patchUser,
   deleteUser,
   getAllUsersAdmin,

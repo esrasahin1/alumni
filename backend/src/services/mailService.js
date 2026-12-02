@@ -365,11 +365,127 @@ function createMailService(options = {}) {
     });
   }
 
+  /**
+   * Sends a welcome email to a newly registered user.
+   * Escapes dynamic user fields in generated HTML markup.
+   *
+   * @param {Object} params
+   * @param {string} params.to - Registered user's email address
+   * @param {string} [params.name] - Registered user's full name
+   * @returns {Promise<Object>}
+   */
+  async function sendWelcomeEmail(params = {}) {
+    const { to, name = '' } = params && typeof params === 'object' ? params : {};
+    const displayName = typeof name === 'string' && name.trim() ? name.trim() : 'Member';
+
+    const subject = 'Welcome to Alumni Tracking System';
+    const text = [
+      `Hello ${displayName},`,
+      '',
+      'Your Alumni Tracking System account has been created successfully.',
+      'You can now sign in to explore announcements, job postings, and alumni networking opportunities.',
+      '',
+      'If you did not create this account, please contact the portal administrator.',
+      '',
+      'Best regards,',
+      'Alumni Tracking System'
+    ].join('\n');
+
+    const html = [
+      '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color: #1e293b;">',
+      '  <h2 style="margin-top: 0; color: #0f172a;">Welcome to Alumni Tracking System</h2>',
+      `  <p>Hello <strong>${escapeHtml(displayName)}</strong>,</p>`,
+      '  <p>Your Alumni Tracking System account has been created successfully. You can now sign in to explore announcements, job postings, and alumni networking opportunities.</p>',
+      '  <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />',
+      '  <p style="font-size: 13px; color: #475569;">If you did not create this account, please contact the portal administrator.</p>',
+      '</div>'
+    ].join('\n');
+
+    return sendEmail({
+      to,
+      subject,
+      text,
+      html
+    });
+  }
+
+  /**
+   * Sends a password reset email containing a single-use, expiring reset link.
+   * Never logs the reset URL, token, or SMTP credentials.
+   *
+   * @param {Object} params
+   * @param {string} params.to - Recipient email address
+   * @param {string} [params.name] - User display name
+   * @param {string} params.resetUrl - Full password reset URL
+   * @param {number} [params.expiresInMinutes=30] - Link expiration time in minutes
+   * @returns {Promise<Object>}
+   */
+  async function sendPasswordResetEmail(params = {}) {
+    const {
+      to,
+      name = '',
+      resetUrl = '',
+      expiresInMinutes = 30
+    } = params && typeof params === 'object' ? params : {};
+
+    const cleanUrl = typeof resetUrl === 'string' ? resetUrl.trim() : '';
+    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl) || /[\r\n]/.test(cleanUrl)) {
+      throw createMailError(
+        'MAIL_VALIDATION_ERROR',
+        'A valid HTTP/HTTPS password reset URL is required.',
+        400
+      );
+    }
+
+    const ttlMinutes = Number.isInteger(expiresInMinutes) && expiresInMinutes > 0
+      ? expiresInMinutes
+      : 30;
+    const displayName = typeof name === 'string' && name.trim() ? name.trim() : 'Member';
+
+    const subject = 'Password Reset Request - Alumni Tracking System';
+    const text = [
+      `Hello ${displayName},`,
+      '',
+      'We received a request to reset your Alumni Tracking System password.',
+      `Open the following single-use link within ${ttlMinutes} minutes to set a new password:`,
+      '',
+      cleanUrl,
+      '',
+      'If you did not request a password reset, you can safely ignore this email.',
+      '',
+      'Best regards,',
+      'Alumni Tracking System'
+    ].join('\n');
+
+    const safeUrl = escapeHtml(cleanUrl);
+    const html = [
+      '<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; color: #1e293b;">',
+      '  <h2 style="margin-top: 0; color: #0f172a;">Password Reset Request</h2>',
+      `  <p>Hello <strong>${escapeHtml(displayName)}</strong>,</p>`,
+      '  <p>We received a request to reset your Alumni Tracking System password. Use the button below to choose a new password:</p>',
+      `  <p style="margin: 20px 0;"><a href="${safeUrl}" style="display: inline-block; padding: 12px 20px; background-color: #202E46; color: #F4F5F7; text-decoration: none; border-radius: 6px; font-weight: bold;">Reset Password</a></p>`,
+      `  <p style="font-size: 13px; color: #475569;">This link is single-use and will expire in <strong>${escapeHtml(String(ttlMinutes))} minutes</strong>.</p>`,
+      `  <p style="font-size: 12px; color: #64748b; word-break: break-all;">If the button does not work, copy and paste this URL into your browser:<br />${safeUrl}</p>`,
+      '  <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />',
+      '  <p style="font-size: 13px; color: #475569;">If you did not request a password reset, you can safely ignore this email.</p>',
+      '</div>'
+    ].join('\n');
+
+    return sendEmail({
+      to,
+      subject,
+      text,
+      html
+    });
+  }
+
   return {
     getMailStatus,
     verifyMailConnection,
     sendEmail,
-    sendTestEmail
+    sendTestEmail,
+    sendWelcomeEmail,
+    sendPasswordResetEmail
   };
 }
 
@@ -382,5 +498,7 @@ module.exports = {
   getMailStatus: defaultMailService.getMailStatus,
   verifyMailConnection: defaultMailService.verifyMailConnection,
   sendEmail: defaultMailService.sendEmail,
-  sendTestEmail: defaultMailService.sendTestEmail
+  sendTestEmail: defaultMailService.sendTestEmail,
+  sendWelcomeEmail: defaultMailService.sendWelcomeEmail,
+  sendPasswordResetEmail: defaultMailService.sendPasswordResetEmail
 };

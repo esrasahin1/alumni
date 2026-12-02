@@ -1,7 +1,16 @@
 const userModel = require('../models/userModel');
+const passwordResetModel = require('../models/passwordResetModel');
+const mailService = require('../services/mailService');
 const authView = require('../views/authView');
 const { hashPassword, verifyPassword } = require('../utils/passwordUtils');
 const { SESSION_COOKIE_NAME, getSessionCookieOptions } = require('../config/session');
+const { getPasswordResetCsrfToken } = require('../middlewares/mvcCsrfFactory');
+
+const DEFAULT_APP_BASE_URL = 'http://localhost:3000';
+const GENERIC_FORGOT_PASSWORD_MESSAGE =
+  'If an account with that email address exists, a password reset link has been sent.';
+const INVALID_RESET_TOKEN_MESSAGE =
+  'This password reset link is invalid or has expired. Please request a new one.';
 
 const ALLOWED_ROLES = Object.freeze(['student', 'alumni']);
 const MIN_PASSWORD_LENGTH = 8;
@@ -154,56 +163,6 @@ const showRegisterPage = (req, res) => {
 };
 
 /**
- * POST /register
- * Validates registration input, hashes password with crypto.scrypt, saves user,
- * and redirects back to GET /register?registered=1 without auto-login.
- */
-const register = async (req, res, next) => {
-  const { errors, fieldErrors, values, parsedData } = validateRegistrationInput(req && req.body);
-
-  if (errors.length > 0) {
-    const html = authView.renderRegisterPage({
-      values,
-      errors,
-      fieldErrors,
-      currentUser: req && req.user ? req.user : null
-    });
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.status(400).send(html);
-  }
-
-  try {
-    const passwordHash = await hashPassword(parsedData.password);
-
-    await userModel.createRegisteredUser({
-      name: parsedData.name,
-      email: parsedData.email,
-      password_hash: passwordHash,
-      role: parsedData.role,
-      department: parsedData.department,
-      graduation_year: parsedData.graduation_year
-    });
-
-    // Redirect-after-post (PRG pattern); do NOT create session/cookie or auto-login
-    return res.redirect(303, '/register?registered=1');
-  } catch (error) {
-    if (error && error.code === 'ER_DUP_ENTRY') {
-      const dupMessage = 'An account with this email address is already registered.';
-      const html = authView.renderRegisterPage({
-        values,
-        errors: [dupMessage],
-        fieldErrors: { email: dupMessage },
-        currentUser: req && req.user ? req.user : null
-      });
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      return res.status(409).send(html);
-    }
-
-    return next(error);
-  }
-};
-
-/**
  * Validates submitted login credentials.
  * Preserves only normalized email; never preserves password.
  *
@@ -248,11 +207,15 @@ function validateLoginInput(body = {}) {
  */
 const showLoginPage = (req, res) => {
   const isLoggedOut = req && req.query && req.query.loggedOut === '1';
+  const isPasswordReset = req && req.query && req.query.passwordReset === '1';
   const isAuthRequired = req && req.query && req.query.authRequired === '1';
 
-  const successMessage = isLoggedOut
-    ? 'You have been logged out successfully.'
-    : '';
+  let successMessage = '';
+  if (isPasswordReset) {
+    successMessage = 'Your password has been reset successfully. Please sign in with your new password.';
+  } else if (isLoggedOut) {
+    successMessage = 'You have been logged out successfully.';
+  }
   const infoMessage = isAuthRequired
     ? 'Please sign in to access that page.'
     : '';
@@ -351,13 +314,401 @@ const logout = (req, res, next) => {
   return finishLogout();
 };
 
+/**
+ * Safely resolves and validates APP_BASE_URL from environment variables.
+ * Never trusts req.headers.host (prevents Host Header Injection).
+ *
+ * @param {NodeJS.ProcessEnv|Object} [env=process.env]
+ * @returns {string}
+ */
+function resolveAppBaseUrl(env = process.env) {
+  const source = env && typeof env === 'object' ? env : {};
+  const raw = typeof source.APP_BASE_URL === 'string' ? source.APP_BASE_URL.trim() : '';
+  if (!raw) {
+    return DEFAULT_APP_BASE_URL;
+  }
+
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return DEFAULT_APP_BASE_URL;
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return DEFAULT_APP_BASE_URL;
+  }
+}
+
+/**
+ * In-memory sliding-window rate limiter for forgot-password abuse protection.
+ * Prevents SMTP flooding without leaking account existence.
+ */
+function createForgotPasswordRateLimiter({
+  windowMs = 15 * 60 * 1000,
+  maxPerIp = 10,
+  maxPerEmail = 5,
+  nowFn = () => Date.now()
+} = {}) {
+  const ipBuckets = new Map();
+  const emailBuckets = new Map();
+
+  function pruneAndCount(bucketMap, key, now, limit) {
+    if (!key) return true;
+    const cutoff = now - windowMs;
+    const timestamps = (bucketMap.get(key) || []).filter((ts) => ts > cutoff);
+    if (timestamps.length >= limit) {
+      bucketMap.set(key, timestamps);
+      return false;
+    }
+    timestamps.push(now);
+    bucketMap.set(key, timestamps);
+    return true;
+  }
+
+  function check({ ip = '', email = '' } = {}) {
+    const now = nowFn();
+    const ipOk = pruneAndCount(ipBuckets, String(ip || '').trim(), now, maxPerIp);
+    const emailOk = pruneAndCount(emailBuckets, String(email || '').trim().toLowerCase(), now, maxPerEmail);
+    return ipOk && emailOk;
+  }
+
+  function reset() {
+    ipBuckets.clear();
+    emailBuckets.clear();
+  }
+
+  return { check, reset };
+}
+
+/**
+ * Validates submitted forgot-password email input.
+ */
+function validateForgotPasswordInput(body = {}) {
+  const source = body && typeof body === 'object' ? body : {};
+  const email = source.email !== undefined && source.email !== null ? String(source.email).trim().toLowerCase() : '';
+
+  const errors = [];
+  const fieldErrors = {};
+
+  if (!email) {
+    const msg = 'Email address is required.';
+    errors.push(msg);
+    fieldErrors.email = msg;
+  } else if (email.length > MAX_EMAIL_LENGTH || !EMAIL_REGEX.test(email)) {
+    const msg = 'Please enter a valid email address.';
+    errors.push(msg);
+    fieldErrors.email = msg;
+  }
+
+  return {
+    errors,
+    fieldErrors,
+    values: { email },
+    parsedData: { email }
+  };
+}
+
+/**
+ * Validates new password + confirmation against the existing 8–128 char policy.
+ */
+function validateResetPasswordInput(body = {}) {
+  const source = body && typeof body === 'object' ? body : {};
+  const password = typeof source.password === 'string' ? source.password : '';
+  const confirmPassword = typeof source.confirm_password === 'string' ? source.confirm_password : '';
+
+  const errors = [];
+  const fieldErrors = {};
+
+  if (!password) {
+    const msg = 'New password is required.';
+    errors.push(msg);
+    fieldErrors.password = msg;
+  } else if (password.length < MIN_PASSWORD_LENGTH) {
+    const msg = `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+    errors.push(msg);
+    fieldErrors.password = msg;
+  } else if (password.length > MAX_PASSWORD_LENGTH) {
+    const msg = `Password must be at most ${MAX_PASSWORD_LENGTH} characters long.`;
+    errors.push(msg);
+    fieldErrors.password = msg;
+  }
+
+  if (!confirmPassword) {
+    const msg = 'Please confirm your new password.';
+    errors.push(msg);
+    fieldErrors.confirm_password = msg;
+  } else if (password && password !== confirmPassword) {
+    const msg = 'Password and confirmation password do not match.';
+    errors.push(msg);
+    fieldErrors.confirm_password = msg;
+  }
+
+  return {
+    errors,
+    fieldErrors,
+    parsedData: { password }
+  };
+}
+
+/**
+ * Factory creating testable auth handlers with dependency injection.
+ */
+function createAuthHandlers(deps = {}) {
+  const injectedUserModel = deps.userModel || userModel;
+  const injectedResetModel = deps.passwordResetModel || passwordResetModel;
+  const injectedMailService = deps.mailService || mailService;
+  const injectedRateLimiter = deps.rateLimiter || createForgotPasswordRateLimiter();
+  const getEnv = typeof deps.env === 'function' ? deps.env : () => (deps.env || process.env);
+  const logError = typeof deps.logError === 'function' ? deps.logError : (msg) => console.error(msg);
+
+  const registerHandler = async (req, res, next) => {
+    const { errors, fieldErrors, values, parsedData } = validateRegistrationInput(req && req.body);
+
+    if (errors.length > 0) {
+      const html = authView.renderRegisterPage({
+        values,
+        errors,
+        fieldErrors,
+        currentUser: req && req.user ? req.user : null
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(400).send(html);
+    }
+
+    try {
+      const passwordHash = await hashPassword(parsedData.password);
+
+      await injectedUserModel.createRegisteredUser({
+        name: parsedData.name,
+        email: parsedData.email,
+        password_hash: passwordHash,
+        role: parsedData.role,
+        department: parsedData.department,
+        graduation_year: parsedData.graduation_year
+      });
+
+      // Non-blocking welcome email: failures must never break user registration
+      try {
+        await injectedMailService.sendWelcomeEmail({
+          to: parsedData.email,
+          name: parsedData.name
+        });
+      } catch (mailErr) {
+        const safeCode = mailErr && mailErr.code ? mailErr.code : 'MAIL_ERROR';
+        logError(`[Mail] Welcome email delivery failed (${safeCode}).`);
+      }
+
+      // Redirect-after-post (PRG pattern); do NOT create session/cookie or auto-login
+      return res.redirect(303, '/register?registered=1');
+    } catch (error) {
+      if (error && error.code === 'ER_DUP_ENTRY') {
+        const dupMessage = 'An account with this email address is already registered.';
+        const html = authView.renderRegisterPage({
+          values,
+          errors: [dupMessage],
+          fieldErrors: { email: dupMessage },
+          currentUser: req && req.user ? req.user : null
+        });
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.status(409).send(html);
+      }
+
+      return next(error);
+    }
+  };
+
+  const showForgotPasswordPage = (req, res) => {
+    const html = authView.renderForgotPasswordPage({
+      currentUser: req && req.user ? req.user : null,
+      csrfToken: getPasswordResetCsrfToken(req, res)
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.status(200).send(html);
+  };
+
+  const requestPasswordReset = async (req, res, next) => {
+    const csrfToken = getPasswordResetCsrfToken(req, res);
+    const { errors, fieldErrors, values, parsedData } = validateForgotPasswordInput(req && req.body);
+
+    if (errors.length > 0) {
+      const html = authView.renderForgotPasswordPage({
+        values,
+        errors,
+        fieldErrors,
+        currentUser: req && req.user ? req.user : null,
+        csrfToken
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(400).send(html);
+    }
+
+    const clientIp = (req && (req.ip || (req.connection && req.connection.remoteAddress))) || 'unknown';
+    if (!injectedRateLimiter.check({ ip: clientIp, email: parsedData.email })) {
+      const html = authView.renderForgotPasswordPage({
+        values,
+        errors: ['Too many password reset requests. Please try again later.'],
+        currentUser: req && req.user ? req.user : null,
+        csrfToken
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(429).send(html);
+    }
+
+    try {
+      const user = await injectedUserModel.getUserByEmail(parsedData.email);
+      if (user && user.id) {
+        const currentEnv = getEnv();
+        const { rawToken, expiresInMinutes } = await injectedResetModel.createPasswordResetToken(
+          user.id,
+          { env: currentEnv }
+        );
+        const baseUrl = resolveAppBaseUrl(currentEnv);
+        const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+        try {
+          await injectedMailService.sendPasswordResetEmail({
+            to: user.email,
+            name: user.name,
+            resetUrl,
+            expiresInMinutes
+          });
+        } catch (mailErr) {
+          const safeCode = mailErr && mailErr.code ? mailErr.code : 'MAIL_ERROR';
+          logError(`[Mail] Password reset email delivery failed (${safeCode}).`);
+        }
+      }
+
+      // Always return the identical generic response to prevent account enumeration
+      const html = authView.renderForgotPasswordPage({
+        successMessage: GENERIC_FORGOT_PASSWORD_MESSAGE,
+        currentUser: req && req.user ? req.user : null,
+        csrfToken
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(200).send(html);
+    } catch (error) {
+      return next(error);
+    }
+  };
+
+  const showResetPasswordPage = async (req, res, next) => {
+    try {
+      const csrfToken = getPasswordResetCsrfToken(req, res);
+      const rawToken = req && req.query && typeof req.query.token === 'string'
+        ? req.query.token.trim()
+        : '';
+
+      const validToken = await injectedResetModel.findValidResetToken(rawToken);
+      if (!validToken) {
+        const html = authView.renderResetPasswordPage({
+          tokenInvalid: true,
+          errors: [INVALID_RESET_TOKEN_MESSAGE],
+          currentUser: req && req.user ? req.user : null,
+          csrfToken
+        });
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.status(400).send(html);
+      }
+
+      const html = authView.renderResetPasswordPage({
+        token: rawToken,
+        tokenInvalid: false,
+        currentUser: req && req.user ? req.user : null,
+        csrfToken
+      });
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(200).send(html);
+    } catch (error) {
+      return next(error);
+    }
+  };
+
+  const resetPassword = async (req, res, next) => {
+    try {
+      const csrfToken = getPasswordResetCsrfToken(req, res);
+      const rawToken =
+        (req && req.body && typeof req.body.token === 'string' && req.body.token.trim()) ||
+        (req && req.query && typeof req.query.token === 'string' && req.query.token.trim()) ||
+        '';
+
+      // Validate password BEFORE consuming the token
+      const { errors, fieldErrors, parsedData } = validateResetPasswordInput(req && req.body);
+      if (errors.length > 0) {
+        const validToken = await injectedResetModel.findValidResetToken(rawToken);
+        const html = authView.renderResetPasswordPage({
+          token: validToken ? rawToken : '',
+          tokenInvalid: !validToken,
+          errors: validToken ? errors : [INVALID_RESET_TOKEN_MESSAGE],
+          fieldErrors: validToken ? fieldErrors : {},
+          currentUser: req && req.user ? req.user : null,
+          csrfToken
+        });
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.status(400).send(html);
+      }
+
+      const passwordHash = await hashPassword(parsedData.password);
+      const result = await injectedResetModel.consumeResetTokenAndUpdatePassword({
+        rawToken,
+        passwordHash
+      });
+
+      if (!result || !result.success) {
+        const html = authView.renderResetPasswordPage({
+          tokenInvalid: true,
+          errors: [INVALID_RESET_TOKEN_MESSAGE],
+          currentUser: req && req.user ? req.user : null,
+          csrfToken
+        });
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.status(400).send(html);
+      }
+
+      const finishResetRedirect = () => {
+        res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieOptions());
+        return res.redirect(303, '/login?passwordReset=1');
+      };
+
+      if (req.session && typeof req.session.destroy === 'function') {
+        return req.session.destroy(() => finishResetRedirect());
+      }
+
+      return finishResetRedirect();
+    } catch (error) {
+      return next(error);
+    }
+  };
+
+  return {
+    register: registerHandler,
+    showForgotPasswordPage,
+    requestPasswordReset,
+    showResetPasswordPage,
+    resetPassword
+  };
+}
+
+const defaultAuthHandlers = createAuthHandlers();
+
 module.exports = {
   ALLOWED_ROLES,
+  DEFAULT_APP_BASE_URL,
+  GENERIC_FORGOT_PASSWORD_MESSAGE,
+  INVALID_RESET_TOKEN_MESSAGE,
+  resolveAppBaseUrl,
+  createForgotPasswordRateLimiter,
   validateRegistrationInput,
   validateLoginInput,
+  validateForgotPasswordInput,
+  validateResetPasswordInput,
+  createAuthHandlers,
   showRegisterPage,
-  register,
+  register: defaultAuthHandlers.register,
   showLoginPage,
   login,
-  logout
+  logout,
+  showForgotPasswordPage: defaultAuthHandlers.showForgotPasswordPage,
+  requestPasswordReset: defaultAuthHandlers.requestPasswordReset,
+  showResetPasswordPage: defaultAuthHandlers.showResetPasswordPage,
+  resetPassword: defaultAuthHandlers.resetPassword
 };

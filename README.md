@@ -1145,7 +1145,23 @@ Defined in [`backend/src/routes/authRoutes.js`](backend/src/routes/authRoutes.js
 * **Password Hashing:** Passwords are hashed before storage using Node.js's built-in `crypto.scrypt` ([`backend/src/utils/passwordUtils.js`](backend/src/utils/passwordUtils.js)) with a unique 16-byte random salt and 64-byte derived key (`N=16384, r=8, p=1`), stored in the self-describing format `scrypt$N=16384,r=8,p=1$<salt_hex>$<hash_hex>`.
 * **Duplicate Email Handling:** Duplicate emails violate the `users.email` unique constraint (`ER_DUP_ENTRY`), returning HTTP `409 Conflict` and re-rendering the form with an error notice while preserving non-password input values.
 * **Admin Self-Registration Restrictions:** Submitting any `role` other than `student` or `alumni` (including `admin`) is rejected with HTTP `400 Bad Request`. Additionally, `userModel.createRegisteredUser` always assigns `auth_role = 'user'`. An administrator account can only be granted via the CLI promotion script (`npm run admin:promote -- <email>`).
-* **Post-Registration Flow:** Successful registration follows Post/Redirect/Get (`303 See Other` to `/register?registered=1`) without creating a session or auto-logging the user in.
+* **Post-Registration Flow:** Successful registration follows Post/Redirect/Get (`303 See Other` to `/register?registered=1`) without creating a session or auto-logging the user in. A non-blocking welcome email is dispatched via `mailService.sendWelcomeEmail()` after account creation; if SMTP is unconfigured or delivery fails, the registration still succeeds and only a safe error code is logged.
+
+---
+
+### 2b. Forgot Password & Reset Password
+
+Defined in [`backend/src/routes/authRoutes.js`](backend/src/routes/authRoutes.js), [`backend/src/controllers/authController.js`](backend/src/controllers/authController.js), and [`backend/src/models/passwordResetModel.js`](backend/src/models/passwordResetModel.js) (backed by Migration `010_create_password_reset_tokens_table`):
+
+| Method | Route | Behavior |
+| :--- | :--- | :--- |
+| **`GET`** | `/forgot-password` | Renders the Forgot Password form (CSRF protected). |
+| **`POST`** | `/forgot-password` | Validates email and applies sliding-window rate limiting. For registered accounts, invalidates previous unused tokens, creates a 32-byte random token (stored only as a SHA-256 hash), and sends a reset link built strictly from `APP_BASE_URL`. Always returns the same generic response to prevent account enumeration. |
+| **`GET`** | `/reset-password?token=...` | Validates token format, expiry (`expires_at`), and unused status (`used_at IS NULL`) before showing the new password form. |
+| **`POST`** | `/reset-password` | Validates the new password (`8–128` chars + `confirm_password`) before touching the token, then atomically consumes the token (`affectedRows === 1`), updates `users.password_hash` with `crypto.scrypt`, invalidates all active MySQL `sessions` for that user inside a single transaction, and redirects (`303`) to `/login?passwordReset=1`. |
+
+* **Token Security & TTL:** Tokens are generated with `crypto.randomBytes(32)`, stored exclusively as `CHAR(64)` SHA-256 hashes in `password_reset_tokens`, expire after `PASSWORD_RESET_TOKEN_TTL_MINUTES` (default `30` minutes), are strictly single-use, and are never logged.
+* **CSRF & Host Header Protection:** Both `/forgot-password` and `/reset-password` enforce `passwordResetCsrfProtection`. Reset URLs are generated exclusively from validated `APP_BASE_URL` (never `req.headers.host`).
 
 ---
 
@@ -1196,7 +1212,7 @@ The `users` table intentionally separates **account type** from **authorization 
 
 #### Public Routes (No Authentication Required)
 * **Portal & Health:** `GET /`, `GET /about`, `GET /health`, `GET /api/health`, `GET /alumni`, `GET /api/swagger`, `GET /api/swagger/doc.json`
-* **Auth Pages & Actions:** `GET /register`, `POST /register`, `GET /login`, `POST /login`, `POST /logout`
+* **Auth Pages & Actions:** `GET /register`, `POST /register`, `GET /login`, `POST /login`, `POST /logout`, `GET /forgot-password`, `POST /forgot-password`, `GET /reset-password`, `POST /reset-password`
 * **Public Read-Only Content:** `GET /announcements`, `GET /announcements/:id`, `GET /api/announcements`, `GET /api/announcements/:id`, `GET /job-postings`, `GET /job-postings/:id`, `GET /api/job-postings`, `GET /api/job-postings/:id`
 * **Guest Job Applications (Supported):** `POST /applications`, `POST /job-postings/:jobPostingId/applications`, `POST /api/applications`, and `POST /api/job-postings/:jobPostingId/applications` remain publicly accessible so unauthenticated guests can apply (`user_id = NULL`, `status = 'PENDING'`). When an authenticated user applies, `user_id` is bound to `req.user.id` (client-supplied `user_id` and `status` are ignored), and job posting owners are blocked (`403`) from applying to their own listings.
 
@@ -1431,6 +1447,8 @@ Configure your Mailtrap Email Sandbox credentials in your local `.env` file (nev
 | `MAIL_PASS` | Yes | Mailtrap Sandbox SMTP password (secret, kept in `.env` only). |
 | `MAIL_FROM` | Yes | Default sender address for outgoing messages (e.g., `Alumni Tracking System <no-reply@alumni.local>`). |
 | `MAIL_SECURE` | No | `true` for implicit TLS (port `465`), `false` for STARTTLS/standard sandbox ports (defaults to `MAIL_PORT === 465`). |
+| `APP_BASE_URL` | No | Validated `http(s)` base URL used to build password reset links safely without reading `req.headers.host` (default: `http://localhost:3000`). |
+| `PASSWORD_RESET_TOKEN_TTL_MINUTES` | No | Password reset token lifetime in minutes (default: `30`). |
 
 #### Admin Panel Mail Test (`/admin/mail-test`)
 
@@ -1449,5 +1467,6 @@ Run the automated mail unit tests from the **`backend/`** directory (no real SMT
 cd backend
 npm run test:mail:unit
 npm run test:admin-mail:unit
+npm run test:auth-mail:unit
 ```
 

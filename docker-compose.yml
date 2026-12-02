@@ -36,6 +36,8 @@ services:
       DB_NAME: ${DB_NAME:-alumni_db}
       PORT: ${PORT:-3000}
       NODE_ENV: ${NODE_ENV:-development}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      PASSWORD_RESET_TOKEN_TTL_MINUTES: ${PASSWORD_RESET_TOKEN_TTL_MINUTES:-30}
       SESSION_SECRET: ${SESSION_SECRET:-alumni-dev-session-secret-not-for-production}
       SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-alumni.sid}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}

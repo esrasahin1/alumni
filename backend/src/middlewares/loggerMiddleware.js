@@ -1,3 +1,5 @@
+const { sanitizeUrlForLog } = require('./errorLogger');
+
 /**
  * Formats a Date object into HH:mm:ss string.
  * @param {Date} [date=new Date()]
@@ -25,18 +27,23 @@ function loggerMiddleware(req, res, next) {
   const requestDate = new Date();
 
   res.on('finish', () => {
-    const duration = Date.now() - startTime;
-    const timeStr = formatTime(requestDate);
-    const method = req.method;
-    const url = req.originalUrl || req.url;
-    const statusCode = res.statusCode;
+    try {
+      const duration = Date.now() - startTime;
+      const timeStr = formatTime(requestDate);
+      const method = req.method;
+      const url = sanitizeUrlForLog(req.originalUrl || req.url);
+      const statusCode = res.statusCode;
 
-    console.log(`${timeStr} ${method} ${url} ${statusCode} ${duration} ms`);
+      console.log(`${timeStr} ${method} ${url} ${statusCode} ${duration} ms`);
+    } catch {
+      // Never allow request logging errors to disrupt normal execution
+    }
   });
 
   next();
 }
 
 loggerMiddleware.formatTime = formatTime;
+loggerMiddleware.sanitizeUrlForLog = sanitizeUrlForLog;
 
 module.exports = loggerMiddleware;
