@@ -1407,26 +1407,36 @@ Cross-cutting request/response concerns are isolated in `backend/src/middlewares
 
 ### Mailing / Email Service
 
-> ℹ️ **Implementation Status: Planned (Not Yet Implemented)**
-> Mailtrap integration is **not yet implemented** in the current codebase. No SMTP client library (such as `nodemailer`), mail configuration module, or email-sending logic currently exists in `backend/package.json`, `backend/src/`, `.env.example`, or `docker-compose.yml`.
+The application integrates **Mailtrap Email Sandbox** over SMTP using **Nodemailer** (`nodemailer`) for safe development and test email delivery without sending messages to real user inboxes.
 
-#### Planned Service: Mailtrap
+* **Mail Configuration ([`backend/src/config/mail.js`](backend/src/config/mail.js)):**
+  * Reads `MAIL_HOST`, `MAIL_PORT`, `MAIL_USER`, `MAIL_PASS`, `MAIL_FROM`, and `MAIL_SECURE` from `process.env` (loading `.env` via `dotenv` when needed).
+  * Validates required fields and SMTP port range (`1`–`65535`). Missing SMTP settings **do not block application startup**.
+  * Exposes `getMailConfigurationStatus()` and `isMailConfigured()` returning safe, secret-free status summaries (`MAIL_USER` and `MAIL_PASS` are never included in status objects or logs).
+* **Reusable Mail Service ([`backend/src/services/mailService.js`](backend/src/services/mailService.js)):**
+  * Exports `sendEmail()`, `sendTestEmail()`, `verifyMailConnection()`, `getMailStatus()`, and `createMailService()` (supporting mock/stub transport injection for offline tests).
+  * Fails safely with `MAIL_NOT_CONFIGURED` (or `MAIL_INVALID_CONFIG`) when SMTP settings are incomplete or invalid, validates recipient addresses, subjects, and bodies (`MAIL_VALIDATION_ERROR`), escapes dynamic inputs in generated HTML (`escapeHtml`), and redacts credentials from SMTP error messages.
+  * `sendTestEmail()` and `getMailStatus()` are structured for reuse in Admin Panel test-email workflows.
 
-**Mailtrap** is the planned external email service for the Alumni Tracking System. It is intended to provide a safe SMTP sandbox and email testing/delivery workflow during development and future transactional notification features (such as account registration notices, password-related flows, or application status notifications) without sending test emails to real inboxes.
+#### Required Environment Variables
 
-#### Planned SMTP Configuration & Environment Variables
+Configure your Mailtrap Email Sandbox credentials in your local `.env` file (never commit `.env` or real credentials to Git; see [`.env.example`](.env.example) and [`docker-compose.yml`](docker-compose.yml)):
 
-When the email service is implemented in a future iteration, SMTP settings will be injected exclusively through environment variables (stored in `.env` and excluded from version control, with template placeholders added to `.env.example`) rather than hardcoded in source files.
+| Environment Variable | Required | Description |
+| :--- | :--- | :--- |
+| `MAIL_HOST` | Yes | Mailtrap Email Sandbox SMTP host (e.g., `sandbox.smtp.mailtrap.io`). |
+| `MAIL_PORT` | Yes | Mailtrap SMTP port (`1`–`65535`, e.g., `2525`). |
+| `MAIL_USER` | Yes | Mailtrap Sandbox SMTP username (secret, kept in `.env` only). |
+| `MAIL_PASS` | Yes | Mailtrap Sandbox SMTP password (secret, kept in `.env` only). |
+| `MAIL_FROM` | Yes | Default sender address for outgoing messages (e.g., `Alumni Tracking System <no-reply@alumni.local>`). |
+| `MAIL_SECURE` | No | `true` for implicit TLS (port `465`), `false` for STARTTLS/standard sandbox ports (defaults to `MAIL_PORT === 465`). |
 
-Expected configuration parameters to be introduced once integrated:
+#### Mail Unit Tests (Offline / Mock Transport)
 
-| Planned Environment Variable | Purpose |
-| :--- | :--- |
-| `MAIL_HOST` *(or `SMTP_HOST`)* | Mailtrap SMTP server hostname provided by the Mailtrap inbox/account configuration. |
-| `MAIL_PORT` *(or `SMTP_PORT`)* | Mailtrap SMTP port provided by the Mailtrap configuration. |
-| `MAIL_USER` *(or `SMTP_USER`)* | Mailtrap SMTP username / authentication identifier. |
-| `MAIL_PASS` *(or `SMTP_PASS`)* | Mailtrap SMTP password / secret token (never committed to Git). |
-| `MAIL_FROM` | Default sender email address used for outgoing system messages. |
+Run the automated mail unit tests from the **`backend/`** directory (no real SMTP connection or credentials required):
 
-*Note: Exact variable names, Mailtrap host/port values, TLS settings, and concrete mail transport code will be finalized and verified when the Mailtrap integration task is implemented.*
+```bash
+cd backend
+npm run test:mail:unit
+```
 
