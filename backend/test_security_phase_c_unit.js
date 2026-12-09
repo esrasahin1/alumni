@@ -197,6 +197,24 @@ async function runTests() {
       });
       assert.strictEqual(crossOrigin.statusCode, 403);
 
+      const crossReferer = await httpRequest(server, '/logout', {
+        method: 'POST',
+        headers: { Referer: 'https://attacker.example/phish' }
+      });
+      assert.strictEqual(crossReferer.statusCode, 403);
+
+      const nullOriginNoReferer = await httpRequest(server, '/logout', {
+        method: 'POST',
+        headers: { Origin: 'null' }
+      });
+      assert.strictEqual(nullOriginNoReferer.statusCode, 403);
+
+      const nullOriginWithSameReferer = await httpRequest(server, '/logout', {
+        method: 'POST',
+        headers: { Origin: 'null', Referer: 'https://alumni.onrender.com/profile' }
+      });
+      assert.strictEqual(nullOriginWithSameReferer.statusCode, 403);
+
       const crossSiteFetch = await httpRequest(server, '/logout', {
         method: 'POST',
         headers: { Origin: 'https://alumni.onrender.com', 'Sec-Fetch-Site': 'cross-site' }

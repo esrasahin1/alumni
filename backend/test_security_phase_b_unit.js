@@ -169,7 +169,8 @@ async function runTests() {
       assert.strictEqual(res.headers['x-powered-by'], undefined);
       assert.strictEqual(res.headers['x-content-type-options'], 'nosniff');
       assert.strictEqual(res.headers['x-frame-options'], 'DENY');
-      assert.strictEqual(res.headers['referrer-policy'], 'no-referrer');
+      assert.strictEqual(res.headers['referrer-policy'], 'same-origin');
+      assert.notStrictEqual(res.headers['referrer-policy'], 'no-referrer');
       assert.strictEqual(res.headers['permissions-policy'], 'camera=(), microphone=(), geolocation=()');
       assert.strictEqual(res.headers['content-security-policy'], CONTENT_SECURITY_POLICY);
       assert.strictEqual(res.headers['strict-transport-security'], HSTS_HEADER_VALUE);
