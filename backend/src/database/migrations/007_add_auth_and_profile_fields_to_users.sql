@@ -4,14 +4,19 @@
 
 -- UP
 ALTER TABLE users
-  ADD COLUMN password_hash VARCHAR(255) NULL AFTER email,
-  ADD COLUMN role VARCHAR(50) NULL AFTER password_hash,
-  ADD COLUMN department VARCHAR(150) NULL AFTER role,
+  ADD COLUMN password_hash VARCHAR(255) NULL AFTER email;
+
+ALTER TABLE users
+  ADD COLUMN role VARCHAR(50) NULL AFTER password_hash;
+
+ALTER TABLE users
+  ADD COLUMN department VARCHAR(150) NULL AFTER role;
+
+ALTER TABLE users
   ADD COLUMN graduation_year SMALLINT UNSIGNED NULL AFTER department;
 
 -- DOWN (Rollback)
--- ALTER TABLE users
---   DROP COLUMN graduation_year,
---   DROP COLUMN department,
---   DROP COLUMN role,
---   DROP COLUMN password_hash;
+-- ALTER TABLE users DROP COLUMN graduation_year;
+-- ALTER TABLE users DROP COLUMN department;
+-- ALTER TABLE users DROP COLUMN role;
+-- ALTER TABLE users DROP COLUMN password_hash;

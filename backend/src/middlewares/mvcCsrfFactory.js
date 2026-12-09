@@ -149,6 +149,12 @@ const passwordResetCsrf = createSessionCsrfProtection({
   backHref: '/forgot-password'
 });
 
+const authCsrf = createSessionCsrfProtection({
+  sessionKey: 'authCsrfToken',
+  localsKey: 'authCsrfToken',
+  backHref: '/login'
+});
+
 module.exports = {
   createSessionCsrfProtection,
   userCsrfProtection: userCsrf.middleware,
@@ -158,5 +164,7 @@ module.exports = {
   announcementCsrfProtection: announcementCsrf.middleware,
   getAnnouncementCsrfToken: announcementCsrf.readToken,
   passwordResetCsrfProtection: passwordResetCsrf.middleware,
-  getPasswordResetCsrfToken: passwordResetCsrf.readToken
+  getPasswordResetCsrfToken: passwordResetCsrf.readToken,
+  authCsrfProtection: authCsrf.middleware,
+  getAuthCsrfToken: authCsrf.readToken
 };

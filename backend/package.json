@@ -25,7 +25,11 @@
     "test:mail:unit": "node test_mail_unit.js",
     "test:admin-mail:unit": "node test_admin_mail_unit.js",
     "test:auth-mail:unit": "node test_auth_mail_unit.js",
-    "test:turnstile:unit": "node test_turnstile_unit.js"
+    "test:turnstile:unit": "node test_turnstile_unit.js",
+    "test:db-ssl:unit": "node test_db_ssl_unit.js",
+    "test:security-phase-a:unit": "node test_security_phase_a_unit.js",
+    "test:security-phase-b:unit": "node test_security_phase_b_unit.js",
+    "test:security-phase-c:unit": "node test_security_phase_c_unit.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

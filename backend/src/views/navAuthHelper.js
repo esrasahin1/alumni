@@ -266,7 +266,7 @@ function renderNavbarLinks({
   currentUser = null,
   activeNav = '',
   escapeHtml = defaultEscapeHtml,
-  includeSwagger = true
+  includeSwagger = process.env.NODE_ENV !== 'production'
 } = {}) {
   const safeEscape = typeof escapeHtml === 'function' ? escapeHtml : defaultEscapeHtml;
   const primaryLinks = getNavItems(currentUser)

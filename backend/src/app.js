@@ -17,28 +17,44 @@ const apiAdminRoutes = require('./routes/apiAdminRoutes');
 const applicationController = require('./controllers/applicationController');
 const apiApplicationController = require('./controllers/apiApplicationController');
 const loggerMiddleware = require('./middlewares/loggerMiddleware');
+const { securityHeadersMiddleware } = require('./middlewares/securityHeadersMiddleware');
+const { publicApplicationRateLimiter } = require('./middlewares/rateLimitMiddleware');
+const { apiOriginGuardMiddleware } = require('./middlewares/apiOriginGuardMiddleware');
 const notFoundMiddleware = require('./middlewares/notFoundMiddleware');
 const errorHandlerMiddleware = require('./middlewares/errorHandlerMiddleware');
 const { sessionMiddleware } = require('./config/session');
+const {
+  isProductionEnv,
+  getCorsOptions,
+  validateProductionStartupConfig
+} = require('./config/security');
 const { attachCurrentUser } = require('./middlewares/authContextMiddleware');
 const { requireAuth } = require('./middlewares/requireAuthMiddleware');
 const { applicationCsrfProtection } = require('./middlewares/applicationCsrfMiddleware');
 const { renderHomePage } = require('./views/homeView');
 const { renderAboutPage } = require('./views/aboutView');
 
+// Fail fast in production if required security configuration is invalid
+validateProductionStartupConfig(process.env);
+
 const app = express();
 const PORT = process.env.PORT || 3000;
+const isProduction = isProductionEnv(process.env);
 
-if (process.env.NODE_ENV === 'production' || process.env.TRUST_PROXY === 'true') {
+app.disable('x-powered-by');
+
+if (isProduction || process.env.TRUST_PROXY === 'true') {
   app.set('trust proxy', 1);
 }
 
 app.use(loggerMiddleware);
-app.use(cors());
+app.use(securityHeadersMiddleware);
+app.use(cors(getCorsOptions(process.env)));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(sessionMiddleware);
 app.use(attachCurrentUser);
+app.use('/api', apiOriginGuardMiddleware);
 
 // 1. Ana Sayfa (GET /) - Alumni Tracking System Portal Dashboard
 app.get('/', (req, res) => {
@@ -46,23 +62,26 @@ app.get('/', (req, res) => {
   res.send(renderHomePage(req.user || null));
 });
 
-// 2. GET /hello → "Hello World!"
-app.get('/hello', (req, res) => {
-  res.send('Hello World!');
-});
+// Development/debug routes (disabled in production)
+if (!isProduction) {
+  // 2. GET /hello → "Hello World!"
+  app.get('/hello', (req, res) => {
+    res.send('Hello World!');
+  });
 
-// 3. GET /hello/esra → "Hello Esra"
-app.get('/hello/esra', (req, res) => {
-  res.send('Hello Esra');
-});
+  // 3. GET /hello/esra → "Hello Esra"
+  app.get('/hello/esra', (req, res) => {
+    res.send('Hello Esra');
+  });
 
-// 4. GET /sum/{number1}/{number2} → İki sayıyı toplar
-app.get('/sum/:number1/:number2', (req, res) => {
-  const number1 = Number(req.params.number1);
-  const number2 = Number(req.params.number2);
-  const total = number1 + number2;
-  res.send(total.toString());
-});
+  // 4. GET /sum/{number1}/{number2} → İki sayıyı toplar
+  app.get('/sum/:number1/:number2', (req, res) => {
+    const number1 = Number(req.params.number1);
+    const number2 = Number(req.params.number2);
+    const total = number1 + number2;
+    res.send(total.toString());
+  });
+}
 
 // 5. GET /about → About Page
 app.get('/about', (req, res) => {
@@ -73,7 +92,9 @@ app.get('/about', (req, res) => {
 // Rotalar
 app.use('/', authRoutes);
 app.use('/profile', profileRoutes);
-app.use('/alumni', alumniRoutes);
+if (!isProduction) {
+  app.use('/alumni', alumniRoutes);
+}
 app.use('/users', userRoutes);
 app.use('/api/users', apiUserRoutes);
 app.use('/announcements', announcementRoutes);
@@ -81,11 +102,11 @@ app.use('/api/announcements', apiAnnouncementRoutes);
 app.use('/job-postings', jobPostingRoutes);
 app.use('/api/job-postings', apiJobPostingRoutes);
 
-// Nested routes under Job Postings (review/listing protected, guest submission preserved)
+// Nested routes under Job Postings (review/listing protected, guest submission rate-limited & preserved)
 app.get('/job-postings/:jobPostingId/applications', requireAuth, applicationCsrfProtection, applicationController.getApplicationsByJobPosting);
-app.post('/job-postings/:jobPostingId/applications', applicationCsrfProtection, applicationController.createApplicationForJobPosting);
+app.post('/job-postings/:jobPostingId/applications', publicApplicationRateLimiter.middleware, applicationCsrfProtection, applicationController.createApplicationForJobPosting);
 app.get('/api/job-postings/:jobPostingId/applications', requireAuth, apiApplicationController.getApplicationsByJobPosting);
-app.post('/api/job-postings/:jobPostingId/applications', apiApplicationController.createApplicationForJobPosting);
+app.post('/api/job-postings/:jobPostingId/applications', publicApplicationRateLimiter.middleware, apiApplicationController.createApplicationForJobPosting);
 
 // Direct Application routes
 app.get('/my-applications', requireAuth, applicationController.getMyApplications);
@@ -2143,13 +2164,16 @@ const swaggerDocument = {
   }
 };
 
-// GET /api/swagger/doc.json → İstenirse ham OpenAPI JSON dokümantasyonunu döner
-app.get('/api/swagger/doc.json', (req, res) => {
-  res.status(200).json(swaggerDocument);
-});
+// Swagger / OpenAPI endpoints (disabled in production)
+if (!isProduction) {
+  // GET /api/swagger/doc.json → İstenirse ham OpenAPI JSON dokümantasyonunu döner
+  app.get('/api/swagger/doc.json', (req, res) => {
+    res.status(200).json(swaggerDocument);
+  });
 
-// Swagger UI arayüzü (/api/swagger üzerinden görsel ve test edilebilir arayüz sunar)
-app.use('/api/swagger', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+  // Swagger UI arayüzü (/api/swagger üzerinden görsel ve test edilebilir arayüz sunar)
+  app.use('/api/swagger', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+}
 
 // 404 Guardian Middleware (Tanımsız rotaları yakalayan son katman)
 app.use(notFoundMiddleware);
@@ -2157,8 +2181,10 @@ app.use(notFoundMiddleware);
 // 5xx Guardian Middleware (Merkezi hata yakalama katmanı)
 app.use(errorHandlerMiddleware);
 
-app.listen(PORT, () => {
-  console.log(`Sunucu ${PORT} portunda çalışıyor: http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Sunucu ${PORT} portunda çalışıyor: http://localhost:${PORT}`);
+  });
+}
 
 module.exports = app;

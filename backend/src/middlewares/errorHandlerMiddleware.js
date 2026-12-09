@@ -1,11 +1,52 @@
-const { logErrorToFile } = require('./errorLogger');
+const {
+  logErrorToFile,
+  sanitizeUrlForLog,
+  redactSensitiveValues
+} = require('./errorLogger');
+
+/**
+ * Builds a sanitized structured error log payload without leaking secrets,
+ * passwords, tokens, or raw driver objects.
+ *
+ * @param {Error} err
+ * @param {import('express').Request} req
+ * @param {number} statusCode
+ * @param {NodeJS.ProcessEnv|Object} [env=process.env]
+ * @returns {Object}
+ */
+function buildStructuredErrorLog(err, req, statusCode = 500, env = process.env) {
+  const source = env && typeof env === 'object' ? env : {};
+  const isProduction = typeof source.NODE_ENV === 'string' &&
+    source.NODE_ENV.trim().toLowerCase() === 'production';
+  const method = req && req.method ? req.method : 'UNKNOWN';
+  const rawUrl = req && (req.originalUrl || req.url) ? (req.originalUrl || req.url) : 'UNKNOWN';
+  const url = rawUrl === 'UNKNOWN' ? 'UNKNOWN' : sanitizeUrlForLog(rawUrl);
+  const rawMessage = err && err.message ? err.message : String(err);
+
+  const entry = {
+    level: 'error',
+    timestamp: new Date().toISOString(),
+    method,
+    url,
+    statusCode,
+    code: err && typeof err.code === 'string' ? err.code : null,
+    name: err && typeof err.name === 'string' ? err.name : 'Error',
+    message: redactSensitiveValues(rawMessage, source)
+  };
+
+  if (!isProduction && err && typeof err.stack === 'string' && err.stack) {
+    entry.stack = redactSensitiveValues(err.stack, source);
+  }
+
+  return entry;
+}
 
 /**
  * 5xx Guardian Middleware (Centralized Error Handler)
  *
  * Catches all unhandled errors thrown or passed via next(err).
- * - Logs technical error details and stack trace to the terminal via console.error.
- * - Appends each centrally handled error to logs/error.logs via shared errorLogger.
+ * - Logs sanitized structured error details to stderr via console.error.
+ * - Appends to logs/error.logs only in non-production environments.
  * - If headers have already been sent, delegates to Express default next(err).
  * - Preserves existing valid HTTP status codes (e.g., 400 Bad Request) from error objects without converting them to 500.
  * - Defaults unexpected errors to HTTP 500 Internal Server Error.
@@ -24,18 +65,19 @@ function errorHandlerMiddleware(err, req, res, next) {
     return next(err);
   }
 
-  // Log technical details and stack trace to terminal
-  console.error(err);
-
-  // Append error details to logs/error.logs
-  logErrorToFile(err, req);
-
   // Determine HTTP status code (preserve valid 4xx/5xx status codes, default to 500)
   let statusCode = 500;
-  const rawStatus = err.statusCode || err.status;
+  const rawStatus = err && (err.statusCode || err.status);
   if (typeof rawStatus === 'number' && rawStatus >= 400 && rawStatus < 600) {
     statusCode = rawStatus;
   }
+
+  // Log sanitized structured details (never dump raw driver error objects or secrets)
+  const structuredLog = buildStructuredErrorLog(err, req, statusCode);
+  console.error(JSON.stringify(structuredLog));
+
+  // Append sanitized entry to logs/error.logs in non-production (skipped in production)
+  logErrorToFile(err, req);
 
   // Determine whether request expects API JSON response or Web HTML
   const isApi = (req.originalUrl && req.originalUrl.startsWith('/api')) ||
@@ -80,5 +122,7 @@ function errorHandlerMiddleware(err, req, res, next) {
 
   return res.status(statusCode).type('html').send(html);
 }
+
+errorHandlerMiddleware.buildStructuredErrorLog = buildStructuredErrorLog;
 
 module.exports = errorHandlerMiddleware;

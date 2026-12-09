@@ -73,14 +73,78 @@ function sanitizeUrlForLog(rawUrl) {
   }
 }
 
+const SENSITIVE_ENV_KEYS = [
+  'SESSION_SECRET',
+  'DB_PASSWORD',
+  'MYSQL_PASSWORD',
+  'MYSQL_ROOT_PASSWORD',
+  'MAIL_USER',
+  'MAIL_PASS',
+  'TURNSTILE_SECRET_KEY',
+  'DB_SSL_CA'
+];
+
+/**
+ * Determines whether file-based error logging to backend/logs/error.logs is enabled.
+ * Disabled in production to avoid unbounded writes to ephemeral filesystems (e.g., Render Free).
+ * Preserved in development and test environments.
+ *
+ * @param {NodeJS.ProcessEnv|Object} [env=process.env]
+ * @returns {boolean}
+ */
+function shouldWriteLogFile(env = process.env) {
+  const source = env && typeof env === 'object' ? env : {};
+  const isProduction = typeof source.NODE_ENV === 'string' &&
+    source.NODE_ENV.trim().toLowerCase() === 'production';
+  if (!isProduction) {
+    return true;
+  }
+  return String(source.ENABLE_FILE_ERROR_LOGS || '').trim().toLowerCase() === 'true';
+}
+
+/**
+ * Redacts configured secret environment values and common inline credential patterns
+ * from arbitrary log strings.
+ *
+ * @param {*} value
+ * @param {NodeJS.ProcessEnv|Object} [env=process.env]
+ * @returns {string}
+ */
+function redactSensitiveValues(value, env = process.env) {
+  let safe = typeof value === 'string' ? value : (value === undefined || value === null ? '' : String(value));
+  if (!safe) {
+    return safe;
+  }
+
+  const source = env && typeof env === 'object' ? env : {};
+  for (const key of SENSITIVE_ENV_KEYS) {
+    const secret = source[key];
+    if (typeof secret === 'string' && secret.trim().length >= 4) {
+      safe = safe.split(secret).join('[REDACTED]');
+    }
+  }
+
+  // Redact inline Bearer tokens or key=value credential fragments
+  safe = safe.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+  safe = safe.replace(/((?:password|pass|secret|token|api_key|apikey)\s*[=:]\s*)([^\s&;,]+)/gi, '$1[REDACTED]');
+
+  return safe;
+}
+
 /**
  * Appends a raw log entry to logs/error.logs safely.
- * Automatically creates the logs directory if it does not exist.
+ * Skips filesystem writes in production to prevent unbounded ephemeral disk usage.
+ * Automatically creates the logs directory if it does not exist in non-production.
  * File writing errors are caught safely and do not crash the application.
  *
  * @param {string} logEntry
+ * @param {NodeJS.ProcessEnv|Object} [env=process.env]
  */
-function appendToLogFile(logEntry) {
+function appendToLogFile(logEntry, env = process.env) {
+  if (!shouldWriteLogFile(env)) {
+    return false;
+  }
+
   try {
     if (!fs.existsSync(LOGS_DIR)) {
       fs.mkdirSync(LOGS_DIR, { recursive: true });
@@ -91,8 +155,10 @@ function appendToLogFile(logEntry) {
         console.error('Failed to write to error.logs:', writeErr.message);
       }
     });
+    return true;
   } catch (fsErr) {
     console.error('Failed to log error to file:', fsErr.message);
+    return false;
   }
 }
 
@@ -101,15 +167,18 @@ function appendToLogFile(logEntry) {
  *
  * @param {Error} err
  * @param {import('express').Request} req
+ * @param {NodeJS.ProcessEnv|Object} [env=process.env]
  * @returns {string}
  */
-function formatErrorLogEntry(err, req) {
+function formatErrorLogEntry(err, req, env = process.env) {
   const timestamp = new Date().toISOString();
   const method = req && req.method ? req.method : 'UNKNOWN';
   const rawUrl = req && (req.originalUrl || req.url) ? (req.originalUrl || req.url) : 'UNKNOWN';
   const url = rawUrl === 'UNKNOWN' ? 'UNKNOWN' : sanitizeUrlForLog(rawUrl);
-  const errorMessage = err && err.message ? err.message : String(err);
-  const stackTrace = err && err.stack ? `\nStack: ${err.stack}` : '';
+  const rawMessage = err && err.message ? err.message : String(err);
+  const errorMessage = redactSensitiveValues(rawMessage, env);
+  const rawStack = err && err.stack ? err.stack : '';
+  const stackTrace = rawStack ? `\nStack: ${redactSensitiveValues(rawStack, env)}` : '';
 
   return `[${timestamp}] ${method} ${url} - Error: ${errorMessage}${stackTrace}\n\n`;
 }
@@ -162,7 +231,11 @@ function logNotFoundToFile(req) {
 module.exports = {
   LOGS_DIR,
   LOG_FILE,
+  SENSITIVE_ENV_KEYS,
+  shouldWriteLogFile,
+  redactSensitiveValues,
   sanitizeUrlForLog,
+  appendToLogFile,
   formatErrorLogEntry,
   formatNotFoundLogEntry,
   logErrorToFile,

@@ -3,5 +3,9 @@
 -- Engine: InnoDB, Charset: utf8mb4
 
 ALTER TABLE job_postings
-  ADD COLUMN user_id INT UNSIGNED DEFAULT NULL AFTER id,
-  ADD CONSTRAINT fk_job_postings_user_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL ON UPDATE CASCADE;
+  ADD COLUMN user_id INT UNSIGNED DEFAULT NULL AFTER id;
+
+ALTER TABLE job_postings
+  ADD CONSTRAINT fk_job_postings_user_id
+  FOREIGN KEY (user_id) REFERENCES users(id)
+  ON DELETE SET NULL ON UPDATE CASCADE;

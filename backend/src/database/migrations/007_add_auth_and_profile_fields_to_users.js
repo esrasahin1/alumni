@@ -7,23 +7,39 @@
 module.exports = {
   name: '007_add_auth_and_profile_fields_to_users',
   async up(connection) {
-    const sql = `
+    await connection.query(`
       ALTER TABLE users
-        ADD COLUMN password_hash VARCHAR(255) NULL AFTER email,
-        ADD COLUMN role VARCHAR(50) NULL AFTER password_hash,
-        ADD COLUMN department VARCHAR(150) NULL AFTER role,
+        ADD COLUMN password_hash VARCHAR(255) NULL AFTER email;
+    `);
+    await connection.query(`
+      ALTER TABLE users
+        ADD COLUMN role VARCHAR(50) NULL AFTER password_hash;
+    `);
+    await connection.query(`
+      ALTER TABLE users
+        ADD COLUMN department VARCHAR(150) NULL AFTER role;
+    `);
+    await connection.query(`
+      ALTER TABLE users
         ADD COLUMN graduation_year SMALLINT UNSIGNED NULL AFTER department;
-    `;
-    await connection.query(sql);
+    `);
   },
   async down(connection) {
-    const sql = `
+    await connection.query(`
       ALTER TABLE users
-        DROP COLUMN graduation_year,
-        DROP COLUMN department,
-        DROP COLUMN role,
+        DROP COLUMN graduation_year;
+    `);
+    await connection.query(`
+      ALTER TABLE users
+        DROP COLUMN department;
+    `);
+    await connection.query(`
+      ALTER TABLE users
+        DROP COLUMN role;
+    `);
+    await connection.query(`
+      ALTER TABLE users
         DROP COLUMN password_hash;
-    `;
-    await connection.query(sql);
+    `);
   }
 };

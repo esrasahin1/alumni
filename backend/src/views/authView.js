@@ -857,6 +857,7 @@ const renderRegisterPage = ({
   fieldErrors = {},
   successMessage = '',
   currentUser = null,
+  csrfToken = '',
   turnstile = null
 } = {}) => {
   const safeName = escapeHtml(values.name || '');
@@ -905,6 +906,7 @@ const renderRegisterPage = ({
       <p class="card-description">Fields marked with <span class="required-mark">*</span> are required. Your password must be at least 8 characters long.</p>
 
       <form id="registerForm" action="/register" method="POST">
+        <input type="hidden" name="_csrf" value="${escapeHtml(csrfToken || '')}">
         <div class="form-grid">
           <div class="form-group full-width">
             <label for="name">Full Name <span class="required-mark">*</span></label>
@@ -1056,6 +1058,7 @@ const renderLoginPage = ({
   successMessage = '',
   infoMessage = '',
   currentUser = null,
+  csrfToken = '',
   turnstile = null
 } = {}) => {
   const safeEmail = escapeHtml(values.email || '');
@@ -1122,6 +1125,7 @@ const renderLoginPage = ({
       <p class="card-description">Enter your registered credentials below. Passwords are never stored or displayed in plain text.</p>
 
       <form id="loginForm" action="/login" method="POST">
+        <input type="hidden" name="_csrf" value="${escapeHtml(csrfToken || '')}">
         <div class="form-group">
           <label for="email">Email <span class="required-mark">*</span></label>
           <input

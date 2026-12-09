@@ -4,11 +4,14 @@
 
 -- UP
 ALTER TABLE job_postings
-  MODIFY COLUMN title VARCHAR(120) NOT NULL,
+  MODIFY COLUMN title VARCHAR(120) NOT NULL;
+
+ALTER TABLE job_postings
   MODIFY COLUMN description TEXT NULL;
 
 -- DOWN (Rollback)
 -- DİKKAT: description = NULL olan satırlar varsa MODIFY NOT NULL sorgusu Error 1138 verir.
 -- Bu nedenle rollback öncesinde NULL alanlara varsayılan metin atanarak veri değişikliği yapılır:
 -- UPDATE job_postings SET description = 'Açıklama belirtilmedi (Rollback)' WHERE description IS NULL;
--- ALTER TABLE job_postings MODIFY COLUMN title VARCHAR(255) NOT NULL, MODIFY COLUMN description TEXT NOT NULL;
+-- ALTER TABLE job_postings MODIFY COLUMN title VARCHAR(255) NOT NULL;
+-- ALTER TABLE job_postings MODIFY COLUMN description TEXT NOT NULL;

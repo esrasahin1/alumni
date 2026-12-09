@@ -22,9 +22,28 @@ const TURNSTILE_SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api
 const DEFAULT_TURNSTILE_TIMEOUT_MS = 5000;
 const MIN_TURNSTILE_TIMEOUT_MS = 500;
 const MAX_TURNSTILE_TIMEOUT_MS = 30000;
+const CLOUDFLARE_DUMMY_SITE_KEY_REGEX = /^[123]x0{20}(AA|AB|BB|FF)$/i;
+const CLOUDFLARE_DUMMY_SECRET_KEY_REGEX = /^[123]x0{31}AA$/i;
 
 function normalizeString(value) {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Returns true if the provided key matches Cloudflare's official dummy test keys.
+ *
+ * @param {*} key
+ * @returns {boolean}
+ */
+function isDummyTurnstileKey(key) {
+  const normalized = normalizeString(key);
+  if (!normalized) {
+    return false;
+  }
+  return (
+    CLOUDFLARE_DUMMY_SITE_KEY_REGEX.test(normalized) ||
+    CLOUDFLARE_DUMMY_SECRET_KEY_REGEX.test(normalized)
+  );
 }
 
 /**
@@ -70,28 +89,72 @@ function parseTurnstileTimeoutMs(rawTimeout) {
  */
 function getTurnstileConfig(env = process.env) {
   const source = env && typeof env === 'object' ? env : {};
+  const isProduction = normalizeString(source.NODE_ENV).toLowerCase() === 'production';
   const enabled = parseTurnstileEnabled(source.TURNSTILE_ENABLED);
   const siteKey = normalizeString(source.TURNSTILE_SITE_KEY);
   const secretKey = normalizeString(source.TURNSTILE_SECRET_KEY);
   const timeoutMs = parseTurnstileTimeoutMs(source.TURNSTILE_TIMEOUT_MS);
 
   const missingFields = [];
+  const invalidFields = [];
+  const usingDummySiteKey = isDummyTurnstileKey(siteKey);
+  const usingDummySecretKey = isDummyTurnstileKey(secretKey);
+
   if (enabled) {
     if (!siteKey) missingFields.push('TURNSTILE_SITE_KEY');
     if (!secretKey) missingFields.push('TURNSTILE_SECRET_KEY');
+    if (isProduction && usingDummySiteKey) {
+      invalidFields.push('TURNSTILE_SITE_KEY');
+    }
+    if (isProduction && usingDummySecretKey) {
+      invalidFields.push('TURNSTILE_SECRET_KEY');
+    }
   }
 
-  const configured = enabled && missingFields.length === 0;
+  const configured = enabled && missingFields.length === 0 && invalidFields.length === 0;
 
   return {
     provider: TURNSTILE_PROVIDER,
+    isProduction,
     enabled,
     configured,
     siteKey,
     secretKey,
     timeoutMs,
-    missingFields
+    usingDummySiteKey,
+    usingDummySecretKey,
+    missingFields,
+    invalidFields
   };
+}
+
+/**
+ * Validates Cloudflare Turnstile configuration for production environments.
+ * In production, Turnstile must be enabled with real (non-dummy) site and secret keys.
+ * Never exposes secret key values in thrown errors.
+ *
+ * @param {NodeJS.ProcessEnv|Object} [env=process.env]
+ * @returns {{ valid: boolean, enforced: boolean }}
+ */
+function validateProductionTurnstileConfig(env = process.env) {
+  const config = getTurnstileConfig(env);
+  if (!config.isProduction) {
+    return { valid: true, enforced: false };
+  }
+
+  if (!config.enabled) {
+    throw new Error('TURNSTILE_ENABLED must be set to true in production. Production cannot operate with Turnstile disabled.');
+  }
+
+  if (config.missingFields.length > 0) {
+    throw new Error(`Cloudflare Turnstile is misconfigured in production. Missing environment variables: ${config.missingFields.join(', ')}.`);
+  }
+
+  if (config.usingDummySiteKey || config.usingDummySecretKey) {
+    throw new Error('Cloudflare Turnstile dummy test keys are forbidden in production. Supply real Cloudflare keys.');
+  }
+
+  return { valid: true, enforced: true };
 }
 
 /**
@@ -111,7 +174,8 @@ function getTurnstileStatus(env = process.env) {
     hasSiteKey: Boolean(config.siteKey),
     hasSecretKey: Boolean(config.secretKey),
     timeoutMs: config.timeoutMs,
-    missingFields: [...config.missingFields]
+    missingFields: [...config.missingFields],
+    invalidFields: [...config.invalidFields]
   };
 }
 
@@ -162,7 +226,9 @@ module.exports = {
   TURNSTILE_SITEVERIFY_URL,
   TURNSTILE_SCRIPT_URL,
   DEFAULT_TURNSTILE_TIMEOUT_MS,
+  isDummyTurnstileKey,
   getTurnstileConfig,
+  validateProductionTurnstileConfig,
   getTurnstileStatus,
   getTurnstileClientConfig,
   isTurnstileEnabled,

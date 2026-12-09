@@ -6,12 +6,14 @@
 module.exports = {
   name: '006_update_job_postings_task2_rules',
   async up(connection) {
-    const sql = `
+    await connection.query(`
       ALTER TABLE job_postings
-        MODIFY COLUMN title VARCHAR(120) NOT NULL,
+        MODIFY COLUMN title VARCHAR(120) NOT NULL;
+    `);
+    await connection.query(`
+      ALTER TABLE job_postings
         MODIFY COLUMN description TEXT NULL;
-    `;
-    await connection.query(sql);
+    `);
   },
   async down(connection) {
     /**
@@ -29,11 +31,13 @@ module.exports = {
         WHERE description IS NULL
     `);
 
-    const sql = `
+    await connection.query(`
       ALTER TABLE job_postings
-        MODIFY COLUMN title VARCHAR(255) NOT NULL,
+        MODIFY COLUMN title VARCHAR(255) NOT NULL;
+    `);
+    await connection.query(`
+      ALTER TABLE job_postings
         MODIFY COLUMN description TEXT NOT NULL;
-    `;
-    await connection.query(sql);
+    `);
   }
 };

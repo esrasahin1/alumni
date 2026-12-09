@@ -1,6 +1,7 @@
 const {
   TURNSTILE_SITEVERIFY_URL,
   getTurnstileConfig,
+  validateProductionTurnstileConfig,
   getTurnstileStatus,
   getTurnstileClientConfig
 } = require('../config/turnstile');
@@ -46,12 +47,30 @@ function createTurnstileService(options = {}) {
     const { token, remoteIp } = params && typeof params === 'object' ? params : {};
     const config = getTurnstileConfig(getEnv());
 
-    // Disabled by default: never make external network requests
+    // Disabled by default in non-production; fail closed in production
     if (!config.enabled) {
+      if (config.isProduction) {
+        return {
+          success: false,
+          statusCode: 503,
+          code: 'TURNSTILE_DISABLED_IN_PRODUCTION',
+          userMessage: 'Security verification is temporarily unavailable. Please try again later.'
+        };
+      }
       return {
         success: true,
         bypassed: true,
         code: 'TURNSTILE_DISABLED'
+      };
+    }
+
+    // Reject Cloudflare dummy test keys in production
+    if (config.isProduction && (config.usingDummySiteKey || config.usingDummySecretKey)) {
+      return {
+        success: false,
+        statusCode: 503,
+        code: 'TURNSTILE_DUMMY_KEY_FORBIDDEN',
+        userMessage: 'Security verification is temporarily unavailable. Please try again later.'
       };
     }
 
@@ -182,6 +201,7 @@ function createTurnstileService(options = {}) {
   return {
     getStatus,
     getClientConfig,
+    validateProductionConfig: () => validateProductionTurnstileConfig(getEnv()),
     verifyTurnstileToken
   };
 }
@@ -191,6 +211,7 @@ const defaultTurnstileService = createTurnstileService();
 module.exports = {
   MAX_TURNSTILE_TOKEN_LENGTH,
   createTurnstileService,
+  validateProductionTurnstileConfig,
   getStatus: defaultTurnstileService.getStatus,
   getClientConfig: defaultTurnstileService.getClientConfig,
   getTurnstileStatus: defaultTurnstileService.getStatus,

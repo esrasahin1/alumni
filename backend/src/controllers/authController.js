@@ -5,7 +5,10 @@ const turnstileService = require('../services/turnstileService');
 const authView = require('../views/authView');
 const { hashPassword, verifyPassword } = require('../utils/passwordUtils');
 const { SESSION_COOKIE_NAME, getSessionCookieOptions } = require('../config/session');
-const { getPasswordResetCsrfToken } = require('../middlewares/mvcCsrfFactory');
+const {
+  getAuthCsrfToken,
+  getPasswordResetCsrfToken
+} = require('../middlewares/mvcCsrfFactory');
 
 const DEFAULT_APP_BASE_URL = 'http://localhost:3000';
 const GENERIC_FORGOT_PASSWORD_MESSAGE =
@@ -206,47 +209,110 @@ const logout = (req, res, next) => {
   return finishLogout();
 };
 
+const LOCALHOST_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
 /**
  * Safely resolves and validates APP_BASE_URL from environment variables.
  * Never trusts req.headers.host (prevents Host Header Injection).
+ * In production (NODE_ENV === 'production'), strictly requires a valid HTTPS URL
+ * and rejects localhost / 127.0.0.1 / ::1.
  *
  * @param {NodeJS.ProcessEnv|Object} [env=process.env]
  * @returns {string}
  */
 function resolveAppBaseUrl(env = process.env) {
   const source = env && typeof env === 'object' ? env : {};
+  const isProduction = typeof source.NODE_ENV === 'string' &&
+    source.NODE_ENV.trim().toLowerCase() === 'production';
   const raw = typeof source.APP_BASE_URL === 'string' ? source.APP_BASE_URL.trim() : '';
+
   if (!raw) {
+    if (isProduction) {
+      throw new Error('APP_BASE_URL environment variable must be set to a valid HTTPS URL in production.');
+    }
     return DEFAULT_APP_BASE_URL;
   }
 
+  let parsed;
   try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return DEFAULT_APP_BASE_URL;
-    }
-    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+    parsed = new URL(raw);
   } catch {
+    if (isProduction) {
+      throw new Error('APP_BASE_URL must be a valid HTTPS URL in production.');
+    }
     return DEFAULT_APP_BASE_URL;
   }
+
+  if (isProduction) {
+    if (parsed.protocol !== 'https:') {
+      throw new Error('APP_BASE_URL must use https:// in production.');
+    }
+    const hostname = String(parsed.hostname || '').trim().toLowerCase();
+    if (!hostname || LOCALHOST_HOSTNAMES.has(hostname) || hostname.endsWith('.localhost')) {
+      throw new Error('APP_BASE_URL must not point to localhost, 127.0.0.1, or ::1 in production.');
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return DEFAULT_APP_BASE_URL;
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
 }
 
 /**
- * In-memory sliding-window rate limiter for forgot-password abuse protection.
- * Prevents SMTP flooding without leaking account existence.
+ * Validates APP_BASE_URL for production environments.
+ * Returns the validated URL in production, or null in non-production.
+ *
+ * @param {NodeJS.ProcessEnv|Object} [env=process.env]
+ * @returns {string|null}
+ */
+function validateProductionAppBaseUrl(env = process.env) {
+  const source = env && typeof env === 'object' ? env : {};
+  const isProduction = typeof source.NODE_ENV === 'string' &&
+    source.NODE_ENV.trim().toLowerCase() === 'production';
+  if (!isProduction) {
+    return null;
+  }
+  return resolveAppBaseUrl(source);
+}
+
+/**
+ * Bounded in-memory sliding-window rate limiter for forgot-password abuse protection.
+ * Prevents SMTP flooding without leaking account existence and bounds memory growth.
  */
 function createForgotPasswordRateLimiter({
   windowMs = 15 * 60 * 1000,
   maxPerIp = 10,
   maxPerEmail = 5,
+  maxEntries = 5000,
   nowFn = () => Date.now()
 } = {}) {
   const ipBuckets = new Map();
   const emailBuckets = new Map();
+  const entryLimit = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : 5000;
+
+  function pruneExpiredBuckets(bucketMap, cutoff) {
+    for (const [k, timestamps] of bucketMap.entries()) {
+      const fresh = timestamps.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) {
+        bucketMap.delete(k);
+      } else if (fresh.length !== timestamps.length) {
+        bucketMap.set(k, fresh);
+      }
+    }
+  }
 
   function pruneAndCount(bucketMap, key, now, limit) {
     if (!key) return true;
     const cutoff = now - windowMs;
+    if (!bucketMap.has(key) && bucketMap.size >= entryLimit) {
+      pruneExpiredBuckets(bucketMap, cutoff);
+      // Fail closed if capacity is still exhausted after pruning expired entries
+      if (bucketMap.size >= entryLimit) {
+        return false;
+      }
+    }
     const timestamps = (bucketMap.get(key) || []).filter((ts) => ts > cutoff);
     if (timestamps.length >= limit) {
       bucketMap.set(key, timestamps);
@@ -377,6 +443,7 @@ function createAuthHandlers(deps = {}) {
     const html = authView.renderRegisterPage({
       successMessage,
       currentUser: req && req.user ? req.user : null,
+      csrfToken: getAuthCsrfToken(req, res),
       turnstile: getTurnstileViewConfig()
     });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -385,6 +452,7 @@ function createAuthHandlers(deps = {}) {
 
   const registerHandler = async (req, res, next) => {
     const turnstile = getTurnstileViewConfig();
+    const csrfToken = getAuthCsrfToken(req, res);
     const { errors, fieldErrors, values, parsedData } = validateRegistrationInput(req && req.body);
 
     if (errors.length > 0) {
@@ -393,6 +461,7 @@ function createAuthHandlers(deps = {}) {
         errors,
         fieldErrors,
         currentUser: req && req.user ? req.user : null,
+        csrfToken,
         turnstile
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -412,6 +481,7 @@ function createAuthHandlers(deps = {}) {
         errors: [msg],
         fieldErrors: { turnstile: msg },
         currentUser: req && req.user ? req.user : null,
+        csrfToken,
         turnstile
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -451,6 +521,7 @@ function createAuthHandlers(deps = {}) {
           errors: [dupMessage],
           fieldErrors: { email: dupMessage },
           currentUser: req && req.user ? req.user : null,
+          csrfToken,
           turnstile
         });
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -480,6 +551,7 @@ function createAuthHandlers(deps = {}) {
       successMessage,
       infoMessage,
       currentUser: req && req.user ? req.user : null,
+      csrfToken: getAuthCsrfToken(req, res),
       turnstile: getTurnstileViewConfig()
     });
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -488,6 +560,7 @@ function createAuthHandlers(deps = {}) {
 
   const loginHandler = async (req, res, next) => {
     const turnstile = getTurnstileViewConfig();
+    const csrfToken = getAuthCsrfToken(req, res);
     const { errors, fieldErrors, values, parsedData } = validateLoginInput(req && req.body);
 
     if (errors.length > 0) {
@@ -496,6 +569,7 @@ function createAuthHandlers(deps = {}) {
         errors,
         fieldErrors,
         currentUser: req && req.user ? req.user : null,
+        csrfToken,
         turnstile
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -515,6 +589,7 @@ function createAuthHandlers(deps = {}) {
         errors: [msg],
         fieldErrors: { turnstile: msg },
         currentUser: req && req.user ? req.user : null,
+        csrfToken,
         turnstile
       });
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -536,6 +611,7 @@ function createAuthHandlers(deps = {}) {
           values,
           errors: [invalidMsg],
           currentUser: null,
+          csrfToken,
           turnstile
         });
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -773,6 +849,7 @@ module.exports = {
   GENERIC_FORGOT_PASSWORD_MESSAGE,
   INVALID_RESET_TOKEN_MESSAGE,
   resolveAppBaseUrl,
+  validateProductionAppBaseUrl,
   createForgotPasswordRateLimiter,
   validateRegistrationInput,
   validateLoginInput,
