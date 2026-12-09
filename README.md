@@ -10,6 +10,17 @@ The system aims to strengthen communication between alumni and students, streaml
 
 ---
 
+## 🌐 Live Demo
+
+The application is deployed and publicly accessible at:
+
+- **Live Website:** https://alumni-eute.onrender.com
+- **Health Check:** https://alumni-eute.onrender.com/api/health
+
+> **Note:** Hosted on Render's free tier with a TiDB Cloud Starter database. The service may take 30–60 seconds to wake up after a period of inactivity.
+
+---
+
 ## 🛠️ Technologies Used
 
 * **Runtime Environment:** Node.js (v20+)
